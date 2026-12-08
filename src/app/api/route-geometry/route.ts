@@ -1,10 +1,11 @@
 // GET /api/route-geometry — tracés de fin de manche / de match (M3+).
 //
-//   - ?route=N (1..3, défaut = manche courante du match) : tracé de
+//   - ?route=N (1..routeCount, défaut = manche courante du match) : tracé de
 //     l'itinéraire N, autorisé seulement si la manche N est terminée (§7) ;
-//   - ?all=1 : les TROIS itinéraires du match (avec routeIndex sur chaque
+//   - ?all=1 : TOUS les itinéraires du match (avec routeIndex sur chaque
 //     tracé, pour les distinguer sur la carte), autorisé seulement si le
-//     match est terminé (3 manches finies).
+//     match est terminé ;
+//   - ?match=adhoc : match À LA DEMANDE actif (M6) au lieu du match du jour.
 //
 // Segments rail/urban : voies ferrées réelles via railPath (Overpass,
 // séquentiel pour ménager l'API). Air : arc Bézier. Connection : ligne droite.
@@ -16,6 +17,10 @@ import { haversineKm } from "../../../lib/geo/haversine.ts";
 import { challengeDateFromKey, parisDateKey } from "../../../lib/paris-date.ts";
 import { ROUTE_COUNT, type SegmentTrace } from "../../../lib/game-types.ts";
 import { getRoute } from "../../../server/challenge-store.ts";
+import {
+  getActiveAdHocSession,
+  type StoredAdHocRoute,
+} from "../../../server/game-service.ts";
 import { airArc, railPath, smoothArc, type LatLon } from "../../../server/routing/rail-geometry.ts";
 import { defaultRouter } from "../../../server/routing/router.ts";
 import type { Journey } from "../../../server/routing/types.ts";
@@ -138,13 +143,44 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const date = challengeDateFromKey(parisDateKey());
-  const session = await db.gameSession.findUnique({
-    where: { guestKey_challengeDate: { guestKey, challengeDate: date } },
-  });
-  if (!session) {
-    return NextResponse.json({ error: "Aucune partie en cours" }, { status: 404 });
+  const params = req.nextUrl.searchParams;
+  const adhoc = params.get("match") === "adhoc";
+
+  // Source du match : à la demande actif (M6) ou match du jour.
+  let session: { id: string; currentRouteIndex: number };
+  let routeCount: number;
+  let cachePrefix: string;
+  let journeyAt: (slot: number) => Promise<Journey | null>;
+  if (adhoc) {
+    const s = await getActiveAdHocSession(guestKey);
+    if (!s || !s.adHocMatch) {
+      return NextResponse.json(
+        { error: "Aucun match à la demande en cours" },
+        { status: 404 },
+      );
+    }
+    session = s;
+    routeCount = s.adHocMatch.rounds;
+    cachePrefix = "adhoc:" + s.adHocMatch.id;
+    const stored = s.adHocMatch.routes as unknown as StoredAdHocRoute[];
+    journeyAt = async (slot) => stored.find((r) => r.routeIndex === slot)?.journey ?? null;
+  } else {
+    const date = challengeDateFromKey(parisDateKey());
+    const s = await db.gameSession.findUnique({
+      where: { guestKey_challengeDate: { guestKey, challengeDate: date } },
+    });
+    if (!s) {
+      return NextResponse.json({ error: "Aucune partie en cours" }, { status: 404 });
+    }
+    session = s;
+    routeCount = ROUTE_COUNT;
+    cachePrefix = parisDateKey();
+    journeyAt = async (slot) => {
+      const route = await getRoute(date, slot);
+      return route ? (route.journey as unknown as Journey) : null;
+    };
   }
+
   const routeSessions = await db.routeSession.findMany({
     where: { sessionId: session.id },
     select: { routeIndex: true, status: true },
@@ -152,37 +188,35 @@ export async function GET(req: NextRequest) {
   const statusOf = (slot: number): string | null =>
     routeSessions.find((r) => r.routeIndex === slot)?.status ?? null;
 
-  const params = req.nextUrl.searchParams;
   const wantAll = params.get("all") === "1";
   const routeParam = Number(params.get("route") ?? session.currentRouteIndex);
   const routeIndex =
-    Number.isInteger(routeParam) && routeParam >= 1 && routeParam <= ROUTE_COUNT
+    Number.isInteger(routeParam) && routeParam >= 1 && routeParam <= routeCount
       ? routeParam
       : session.currentRouteIndex;
+  const slots = Array.from({ length: routeCount }, (_, i) => i + 1);
 
   if (wantAll) {
-    // Les 3 itinéraires ne sont tracés qu'une fois le match terminé (§7).
-    const allDone = [1, 2, 3].every((slot) => {
+    // Tous les itinéraires ne sont tracés qu'une fois le match terminé (§7).
+    const allDone = slots.every((slot) => {
       const st = statusOf(slot);
       return st !== null && st !== "ACTIVE";
     });
     if (!allDone) {
       return NextResponse.json(
-        { error: "Les 3 itinéraires ne sont révélés qu'à la fin du match" },
+        { error: "Les itinéraires ne sont révélés qu'à la fin du match" },
         { status: 403 },
       );
     }
-    // Calcul des 3 itinéraires EN PARALLÈLE (cache par itinéraire : un second
+    // Calcul des itinéraires EN PARALLÈLE (cache par itinéraire : un second
     // appel, ex. après recharge, est instantané).
-    const dateKey = parisDateKey();
     const perRoute = await Promise.all(
-      [1, 2, 3].map(async (slot) => {
-        const cacheKey = dateKey + "#" + slot;
+      slots.map(async (slot) => {
+        const cacheKey = cachePrefix + "#" + slot;
         const hit = traceCache.get(cacheKey);
         if (hit && Date.now() - hit.at < TRACE_CACHE_TTL_MS) return hit.traces;
-        const route = await getRoute(date, slot);
-        if (!route) return [] as SegmentTrace[];
-        const journey = route.journey as unknown as Journey;
+        const journey = await journeyAt(slot);
+        if (!journey) return [] as SegmentTrace[];
         const traces = await tracesForJourney(journey, slot);
         traceCache.set(cacheKey, { at: Date.now(), traces });
         return traces;
@@ -199,17 +233,15 @@ export async function GET(req: NextRequest) {
       { status: 403 },
     );
   }
-  const dateKey = parisDateKey();
-  const cacheKey = dateKey + "#" + routeIndex;
+  const cacheKey = cachePrefix + "#" + routeIndex;
   const hit = traceCache.get(cacheKey);
   if (hit && Date.now() - hit.at < TRACE_CACHE_TTL_MS) {
     return NextResponse.json({ traces: hit.traces });
   }
-  const route = await getRoute(date, routeIndex);
-  if (!route) {
+  const journey = await journeyAt(routeIndex);
+  if (!journey) {
     return NextResponse.json({ error: "Aucun itinéraire pour ce numéro" }, { status: 503 });
   }
-  const journey = route.journey as unknown as Journey;
   const traces = await tracesForJourney(journey, routeIndex);
   traceCache.set(cacheKey, { at: Date.now(), traces });
   return NextResponse.json({ traces });

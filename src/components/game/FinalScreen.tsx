@@ -15,6 +15,7 @@
 // uniquement date, carrés 🟥/🟩, points et total — voir buildShareText.
 
 import { useState } from "react";
+import Link from "next/link";
 import type { PublicChallengeState } from "@/lib/game-types";
 import { buildShareText } from "@/lib/format/share";
 import { formatDestTierShort } from "@/lib/format/difficulty";
@@ -121,11 +122,19 @@ export default function FinalScreen({
                   🎯 {formatDestTierShort(r.destMinPopulation)}
                 </td>
                 <td>
-                  {r.lastDistanceKm === null
-                    ? "—"
-                    : r.status === "WON"
+                  {r.status === "WON"
+                    ? state.showDistance
                       ? "0 km 🎯"
-                      : r.lastDistanceKm + " km"}
+                      : "trouvé 🎯"
+                    : r.lastDistanceKm !== null
+                      ? r.lastDistanceKm + " km"
+                      : r.lastBand
+                        ? (
+                            <span style={{ color: r.lastBand.color, fontWeight: 700 }}>
+                              {r.lastBand.label}
+                            </span>
+                          )
+                        : "—"}
                 </td>
                 <td>
                   <strong>{r.score}</strong> pts
@@ -186,6 +195,9 @@ export default function FinalScreen({
         </section>
 
         <div className="dm-end-actions">
+          <Link className="dm-btn" href="/">
+            🏠 Accueil
+          </Link>
           {onRestart ? (
             <button className="dm-btn dm-btn-primary" type="button" onClick={onRestart}>
               🔄 Rejouer (dev)

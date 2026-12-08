@@ -1,8 +1,11 @@
 "use client";
 
-// Écran de jeu (M3+) : orchestre l'état public servi par /api/challenge (match
-// en 3 itinéraires), les propositions via /api/guess, la navigation entre
-// manches via /api/route/next, et les tracés de fin de manche / de match.
+// Écran de jeu (M3+, M6) : orchestre l'état public du match — quotidien
+// (/api/challenge, /api/guess, /api/route/next) ou à la demande / tutoriel
+// (/api/match, /api/match/guess, /api/match/next, selon les query params) —
+// et les tracés de fin de manche / de match. Au démarrage d'une partie, seule
+// la ville de départ et la durée du trajet sont affichées (les règles vivent
+// dans le tutoriel, lancé depuis l'accueil).
 //
 // Flux : chaque itinéraire terminé → panneau de résultat de la manche, qui ne
 // propose QUE « passer au suivant » (ou « voir le résultat final » après le
@@ -14,12 +17,13 @@
 // clic en-dehors → les 3 itinéraires tracés sur la carte, chacun avec sa
 // couleur et son numéro.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import type { PublicChallengeState, SegmentTrace } from "@/lib/game-types";
 import { formatDuration } from "@/lib/format/duration";
 import { formatDestTier } from "@/lib/format/difficulty";
+import type { OnDemandConfig } from "@/lib/on-demand";
 import GameMap from "@/components/map/GameMap";
 import {
   getStoredMapTheme,
@@ -31,13 +35,21 @@ import AttemptHistory from "./AttemptHistory";
 import ClueBoard from "./ClueBoard";
 import EndScreen from "./EndScreen";
 import FinalScreen from "./FinalScreen";
-import IntroModal from "./IntroModal";
 import LoadingOverlay from "./LoadingOverlay";
+import TutorialPanels from "./TutorialPanels";
 
 /** Score par essai réussi (§1.3) — miroir client de STANDARD_SCORES. */
 const SCORES = [1000, 850, 700, 550, 400, 250];
 
-export default function GameScreen() {
+export default function GameScreen({
+  onDemandConfig = null,
+  tutorial = false,
+}: {
+  /** Config d'un match à la demande (query params de /a-la-demande), null = quotidien. */
+  onDemandConfig?: OnDemandConfig | null;
+  /** /jouer?tutoriel=1 : partie tutoriel (fixture, 1 tour). */
+  tutorial?: boolean;
+}) {
   const [state, setState] = useState<PublicChallengeState | null>(null);
   const [traces, setTraces] = useState<SegmentTrace[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -50,16 +62,20 @@ export default function GameScreen() {
   // pour voir l'itinéraire tracé.
   const [endHidden, setEndHidden] = useState(false);
   // Panneau de résultat FINAL (match terminé) : affiché quand le joueur sort
-  // du panneau de la 3e manche.
+  // du panneau de la dernière manche.
   const [finalOpen, setFinalOpen] = useState(false);
-  // Écran d'accueil (départ + durée + règles) : affiché à l'ouverture tant que
-  // la manche est active et pas encore vue pour cette date (sessionStorage).
-  const [introOpen, setIntroOpen] = useState(false);
   // Incrémenté à chaque nouvelle manche / reroll : la carte est remise à zéro.
   const [resetKey, setResetKey] = useState(0);
+  // Compteur de requêtes de tracés : une réponse n'est appliquée que si
+  // c'est toujours la plus récente — sinon le tracé de la manche précédente,
+  // arrivé en retard, s'afficherait pendant la manche suivante.
+  const traceReqRef = useRef(0);
   // Fond de carte choisi (design A/B/C) — persisté en localStorage.
   const [mapTheme, setMapTheme] = useState<MapThemeId>("nuit");
   const isDev = process.env.NODE_ENV === "development";
+  // M6 : match à la demande (config) ou tutoriel → endpoints /api/match* ;
+  // sinon défi quotidien (/api/challenge, /api/guess, /api/route/next).
+  const adhoc = tutorial || onDemandConfig !== null;
 
   // Lecture du thème mémorisé au montage (localStorage indisponible en SSR).
   useEffect(() => {
@@ -71,48 +87,64 @@ export default function GameScreen() {
     storeMapTheme(id);
   }, []);
 
-  /** Charge les tracés : une manche ({route}) ou les 3 itinéraires ({all}). */
-  const loadTraces = useCallback(async (opts?: { all?: boolean; route?: number }) => {
-    try {
-      const params = new URLSearchParams();
-      if (opts?.all) params.set("all", "1");
-      else if (opts?.route) params.set("route", String(opts.route));
-      const res = await fetch("/api/route-geometry" + (params.size ? "?" + params : ""));
-      if (!res.ok) return;
-      const json = (await res.json()) as { traces?: SegmentTrace[] };
-      setTraces(json.traces ?? []);
-    } catch {
-      // Le tracé est indicatif : son absence n'est pas bloquante.
+  /** Charge les tracés : une manche ({route}) ou tous les itinéraires ({all}). */
+  const loadTraces = useCallback(
+    async (opts?: { all?: boolean; route?: number }) => {
+      const reqId = ++traceReqRef.current;
+      try {
+        const params = new URLSearchParams();
+        if (adhoc) params.set("match", "adhoc");
+        if (opts?.all) params.set("all", "1");
+        else if (opts?.route) params.set("route", String(opts.route));
+        const res = await fetch("/api/route-geometry" + (params.size ? "?" + params : ""));
+        if (!res.ok) return;
+        const json = (await res.json()) as { traces?: SegmentTrace[] };
+        // Requête dépassée (manche suivante / reroll entre-temps) : on ignore.
+        if (reqId !== traceReqRef.current) return;
+        setTraces(json.traces ?? []);
+      } catch {
+        // Le tracé est indicatif : son absence n'est pas bloquante.
+      }
+    },
+    [adhoc],
+  );
+
+  /**
+   * Charge l'état public du match : GET /api/challenge (quotidien) ou
+   * POST /api/match (à la demande / tutoriel — crée ou reprend le match).
+   */
+  const loadState = useCallback(async () => {
+    if (adhoc) {
+      // Le serveur lit showDistance (boolean) et/ou distance ("0"/"1").
+      const body = tutorial
+        ? { tutorial: true }
+        : { ...onDemandConfig, distance: onDemandConfig?.showDistance === false ? "0" : "1" };
+      return fetch("/api/match", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
     }
-  }, []);
+    return fetch("/api/challenge");
+  }, [adhoc, tutorial, onDemandConfig]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch("/api/challenge");
+        const res = await loadState();
         const json: unknown = await res.json();
         if (cancelled) return;
         if (!res.ok) {
           const message = (json as { error?: string }).error;
-          setError(message ?? "Défi indisponible pour le moment.");
+          setError(message ?? "Partie indisponible pour le moment.");
           return;
         }
         const challenge = json as PublicChallengeState;
         setState(challenge);
         setEndHidden(false);
         setFinalOpen(false);
-        // Écran d'accueil à l'ouverture (manche active, jamais vu ce jour).
-        if (challenge.status === "ACTIVE") {
-          try {
-            if (window.sessionStorage.getItem("dm-intro-" + challenge.date) !== "1") {
-              setIntroOpen(true);
-            }
-          } catch {
-            setIntroOpen(true);
-          }
-        }
-        // Tracés : manche courante si terminée, les 3 si match terminé.
+        // Tracés : manche courante si terminée, tous les itinéraires si match terminé.
         if (challenge.matchFinished) {
           void loadTraces({ all: true });
         } else if (challenge.status !== "ACTIVE") {
@@ -125,28 +157,14 @@ export default function GameScreen() {
     return () => {
       cancelled = true;
     };
-  }, [loadTraces]);
-
-  const closeIntro = useCallback(() => {
-    setIntroOpen(false);
-    setState((s) => {
-      if (s) {
-        try {
-          window.sessionStorage.setItem("dm-intro-" + s.date, "1");
-        } catch {
-          // sessionStorage indisponible : l'intro réapparaîtra au prochain chargement
-        }
-      }
-      return s;
-    });
-  }, []);
+  }, [loadState, loadTraces]);
 
   const handleGuess = useCallback(
     async (lat: number, lng: number) => {
       if (busy || !state || state.status !== "ACTIVE") return;
       setBusy(true);
       try {
-        const res = await fetch("/api/guess", {
+        const res = await fetch(adhoc ? "/api/match/guess" : "/api/guess", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ lat, lng }),
@@ -172,29 +190,32 @@ export default function GameScreen() {
         setBusy(false);
       }
     },
-    [busy, state, loadTraces],
+    [busy, state, loadTraces, adhoc],
   );
 
   /**
-   * « Itinéraire suivant » (panneau de résultat d'une manche) : après le 3e
-   * itinéraire, ouvre directement le panneau de résultat final ; sinon appelle
-   * POST /api/route/next et remet la carte à zéro pour la nouvelle manche.
+   * « Itinéraire suivant » (panneau de résultat d'une manche) : après le
+   * dernier itinéraire, ouvre directement le panneau de résultat final ;
+   * sinon appelle POST /api/route/next (quotidien) ou /api/match/next (à la
+   * demande) et remet la carte à zéro pour la nouvelle manche.
    */
   const handleNext = useCallback(async () => {
     if (busy || !state) return;
     if (state.matchFinished) {
-      // Sortie du panneau classique de la 3e manche → panneau de résultat final.
+      // Sortie du panneau classique de la dernière manche → panneau final.
       setEndHidden(true);
       setFinalOpen(true);
       return;
     }
     setBusy(true);
     try {
-      const res = await fetch("/api/route/next", { method: "POST" });
+      const res = await fetch(adhoc ? "/api/match/next" : "/api/route/next", { method: "POST" });
       const json: unknown = await res.json();
       if (res.ok) {
         const next = json as PublicChallengeState;
         setState(next);
+        // Annule un éventuel tracé de la manche précédente encore en vol.
+        traceReqRef.current += 1;
         setTraces([]);
         setEndHidden(false);
         setFinalOpen(false);
@@ -213,16 +234,32 @@ export default function GameScreen() {
     } finally {
       setBusy(false);
     }
-  }, [busy, state, loadTraces]);
+  }, [busy, state, loadTraces, adhoc]);
 
   /**
-   * « 🔄 Rejouer » (écran final, DEV uniquement) : efface le match du jour
-   * et recharge. En production, une seule partie par jour : le bouton n'est
-   * pas rendu et DELETE /api/session renvoie 403.
+   * « 🔄 Rejouer » (écran final, DEV uniquement) : en mode quotidien, efface le
+   * match du jour (DELETE /api/session) et recharge ; en mode à la demande /
+   * tutoriel, recrée un NOUVEAU match (POST /api/match avec fresh=true) puis
+   * recharge. En production, une seule partie quotidienne par jour : le bouton
+   * n'est pas rendu pour le quotidien et DELETE /api/session renvoie 403.
    */
   const handleRestart = useCallback(async () => {
     try {
-      const res = await fetch("/api/session", { method: "DELETE" });
+      const res = adhoc
+        ? await fetch("/api/match", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(
+              tutorial
+                ? { tutorial: true, fresh: true }
+                : {
+                    ...onDemandConfig,
+                    distance: onDemandConfig?.showDistance === false ? "0" : "1",
+                    fresh: true,
+                  },
+            ),
+          })
+        : await fetch("/api/session", { method: "DELETE" });
       if (res.ok) {
         window.location.reload();
       }
@@ -230,10 +267,11 @@ export default function GameScreen() {
       setError("Connexion impossible.");
       setTimeout(() => setError(null), 2500);
     }
-  }, []);
+  }, [adhoc, tutorial, onDemandConfig]);
 
-  // 🎲 Nouvel itinéraire de test (développement uniquement, DEV_FIXTURE=random) :
-  // le serveur régénère les 3 itinéraires du jour, puis on recharge l'état public.
+  // 🎲 Nouvel itinéraire de test (développement uniquement, DEV_FIXTURE=random,
+  // mode quotidien seulement) : le serveur régénère les 3 itinéraires du jour,
+  // puis on recharge l'état public.
   const handleReroll = useCallback(async () => {
     if (busy || generating) return;
     setGenerating(true);
@@ -253,12 +291,11 @@ export default function GameScreen() {
       if (challengeRes.ok) {
         const challenge = (await challengeRes.json()) as PublicChallengeState;
         setState(challenge);
+        traceReqRef.current += 1;
         setTraces([]);
         setEndHidden(false);
         setFinalOpen(false);
         setResetKey((k) => k + 1);
-        // Nouveaux itinéraires chargés : on réaffiche l'écran d'accueil.
-        setIntroOpen(true);
       }
     } catch {
       setError("Connexion impossible.");
@@ -327,7 +364,7 @@ export default function GameScreen() {
   return (
     <div className="dm-wrap">
       <header className="dm-topbar">
-        <Link className="dm-logo" href="/jouer">
+        <Link className="dm-logo" href="/">
           <Image
             src="/logo.jpeg"
             alt=""
@@ -340,7 +377,13 @@ export default function GameScreen() {
             Itin<span>aris</span>
           </span>
         </Link>
-        <span>Défi du {state.date}</span>
+        <span>
+          {adhoc
+            ? tutorial
+              ? "📖 Tutoriel — comment jouer"
+              : "🎲 Partie à la demande"
+            : `Défi du ${state.date}`}
+        </span>
       </header>
 
       <section className="dm-challenge-bar">
@@ -425,7 +468,7 @@ export default function GameScreen() {
           />
           {mapTheme === "nuit" ? "☀️ Jour" : "🌙 Nuit"}
         </button>
-        {isDev ? (
+        {isDev && !adhoc ? (
           <button
             className="dm-btn dm-reroll"
             type="button"
@@ -451,6 +494,8 @@ export default function GameScreen() {
           resetKey={resetKey}
           routeIndex={state.routeIndex}
           mapTheme={mapTheme}
+          scope={state.matchScope}
+          showDistance={state.showDistance}
         />
         <aside className="dm-panel">
           {error ? (
@@ -459,7 +504,7 @@ export default function GameScreen() {
             </div>
           ) : null}
           <ClueBoard hints={state.hints} attemptCount={state.attemptCount} />
-          <AttemptHistory guesses={state.guesses} />
+          <AttemptHistory guesses={state.guesses} showDistance={state.showDistance} />
         </aside>
       </div>
 
@@ -518,11 +563,6 @@ export default function GameScreen() {
         </div>
       ) : null}
 
-      {/* Écran d'accueil : départ + durée + règles (clic en-dehors = jouer). */}
-      {introOpen && state.status === "ACTIVE" ? (
-        <IntroModal state={state} onClose={closeIntro} />
-      ) : null}
-
       {/* Écran de chargement UNIQUEMENT pendant la génération de nouveaux
           itinéraires (🎲 reroll) — jamais à chaque tentative de destination. */}
       {generating ? (
@@ -531,6 +571,9 @@ export default function GameScreen() {
           sub="Le serveur calcule les 3 itinéraires du jour ; la partie reprendra ensuite."
         />
       ) : null}
+
+      {/* Panneaux tutoriel (uniquement en mode tutoriel). */}
+      {tutorial ? <TutorialPanels state={state} /> : null}
     </div>
   );
 }

@@ -47,24 +47,39 @@ export function proximityScore(distanceKm: number): number {
 /* ---------- Multiplicateur de score par itinéraire ---------- */
 
 /**
- * Multiplicateur de score de chaque itinéraire du match (1..3), qui suit la
+ * Multiplicateurs de score du match QUOTIDIEN (3 itinéraires), qui suivent la
  * difficulté croissante : ×1 pour le premier (villes majeures), ×1,5 pour le
  * deuxième, ×2 pour le troisième (toutes les villes). Le score final reste le
- * total des trois manches.
+ * total des manches.
  */
 export const ROUTE_SCORE_MULTIPLIERS = [1, 1.5, 2] as const;
 
-/** Multiplicateur de l'itinéraire `routeIndex` (1-based, borné). */
-export function routeScoreMultiplier(routeIndex: number): number {
-  const i = Math.min(
-    Math.max(Math.trunc(routeIndex) - 1, 0),
-    ROUTE_SCORE_MULTIPLIERS.length - 1,
-  );
-  return ROUTE_SCORE_MULTIPLIERS[i] ?? 1;
+/**
+ * Multiplicateur de l'itinéraire `routeIndex` (1-based, borné) d'un match de
+ * `routeCount` manches : échelonné LINÉAIREMENT de ×1 (1ᵉʳ) à ×2 (dernier).
+ * Pour 3 manches on retombe exactement sur ROUTE_SCORE_MULTIPLIERS
+ * (×1 / ×1,5 / ×2) ; pour N manches (partie à la demande, 3 à 5) :
+ * ×1, ×1,25, ×1,5, ×1,75, ×2 pour 5 manches. 1 manche (tutoriel) → ×1.
+ */
+export function routeScoreMultiplier(
+  routeIndex: number,
+  routeCount: number = ROUTE_SCORE_MULTIPLIERS.length,
+): number {
+  const count = Math.max(1, Math.trunc(routeCount));
+  if (count <= 1) return 1;
+  const i = Math.min(Math.max(Math.trunc(routeIndex) - 1, 0), count - 1);
+  if (count === ROUTE_SCORE_MULTIPLIERS.length) {
+    return ROUTE_SCORE_MULTIPLIERS[i] ?? 1;
+  }
+  return Math.round((1 + i / (count - 1)) * 100) / 100;
 }
 
 /** Applique le multiplicateur de l'itinéraire à un score brut (arrondi). */
-export function applyRouteMultiplier(score: number, routeIndex: number): number {
+export function applyRouteMultiplier(
+  score: number,
+  routeIndex: number,
+  routeCount?: number,
+): number {
   if (!Number.isFinite(score) || score < 0) return 0;
-  return Math.round(score * routeScoreMultiplier(routeIndex));
+  return Math.round(score * routeScoreMultiplier(routeIndex, routeCount));
 }

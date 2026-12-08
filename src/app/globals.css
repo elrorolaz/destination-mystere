@@ -110,6 +110,177 @@ a {
   font-size: 0.85rem;
 }
 
+/* ---------- Accueil — choix des modes (M6) ---------- */
+
+.dm-home-date {
+  color: var(--dm-mist);
+  font-size: 0.9rem;
+}
+
+.dm-modes {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  margin: 2.5rem 0 3rem;
+}
+
+.dm-mode-card {
+  background: var(--dm-night-2);
+  border: 1px solid var(--dm-border);
+  border-radius: 14px;
+  padding: 1.4rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.55rem;
+}
+
+/* La partie quotidienne est mise en avant. */
+.dm-mode-card.dm-mode-primary {
+  border-color: rgba(232, 180, 74, 0.45);
+  box-shadow:
+    0 0 0 1px rgba(232, 180, 74, 0.18),
+    0 12px 44px rgba(0, 0, 0, 0.4);
+}
+
+.dm-mode-tag {
+  margin: 0;
+  color: var(--dm-gold);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.dm-mode-card h2 {
+  margin: 0;
+  font-size: 1.25rem;
+  color: var(--dm-gold-strong);
+}
+
+.dm-mode-desc {
+  margin: 0;
+  color: var(--dm-mist);
+  font-size: 0.95rem;
+  flex: 1;
+}
+
+.dm-mode-score {
+  margin: 0;
+  font-size: 2.1rem;
+  font-weight: 800;
+  color: var(--dm-foam);
+  line-height: 1.1;
+}
+
+.dm-mode-squares {
+  margin: 0;
+  font-size: 1.05rem;
+  letter-spacing: 0.12em;
+}
+
+.dm-mode-cta {
+  margin-top: 0.4rem;
+  align-self: stretch;
+  text-align: center;
+}
+
+/* ---------- Configuration d'une partie à la demande (/a-la-demande) ---------- */
+
+.dm-config {
+  display: flex;
+  flex-direction: column;
+  gap: 1.6rem;
+  max-width: 46rem;
+  margin: 2rem 0 3rem;
+}
+
+.dm-choice-group {
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+
+.dm-choice-group legend {
+  font-weight: 700;
+  font-size: 0.95rem;
+  color: var(--dm-foam);
+  margin-bottom: 0.6rem;
+  padding: 0;
+}
+
+.dm-choices {
+  display: grid;
+  gap: 0.6rem;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+}
+
+.dm-choice {
+  text-align: left;
+  background: var(--dm-night-2);
+  border: 1px solid var(--dm-border);
+  border-radius: 12px;
+  padding: 0.8rem 1rem;
+  cursor: pointer;
+  color: var(--dm-foam);
+  font: inherit;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.dm-choice:hover {
+  border-color: var(--dm-gold);
+}
+
+.dm-choice.selected {
+  border-color: var(--dm-gold);
+  background: var(--dm-gold-soft);
+}
+
+.dm-choice strong {
+  display: block;
+  font-size: 1rem;
+}
+
+.dm-choice-desc {
+  color: var(--dm-mist);
+  font-size: 0.85rem;
+}
+
+.dm-segmented {
+  display: inline-flex;
+  border: 1px solid var(--dm-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--dm-night-2);
+}
+
+.dm-segmented button {
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--dm-border);
+  color: var(--dm-mist);
+  padding: 0.55rem 1.2rem;
+  font-weight: 700;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.dm-segmented button:last-child {
+  border-right: none;
+}
+
+.dm-segmented button.selected {
+  background: var(--dm-gold);
+  color: #231a05;
+}
+
+.dm-config-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+  align-items: center;
+}
+
 /* ---------- Écran de jeu ---------- */
 
 .dm-wrap {
@@ -492,6 +663,26 @@ a {
   border-color: var(--dm-gold);
 }
 
+/* Panneaux tutoriel (M6) : en bas à gauche, sous les panneaux de fin (z-40). */
+.dm-tuto-panel {
+  position: fixed;
+  left: 1.2rem;
+  bottom: 1.2rem;
+  z-index: 35;
+  max-width: 340px;
+}
+
+.dm-tuto-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.dm-tuto-card .dm-btn {
+  align-self: flex-start;
+}
+
 .dm-reroll {
   padding: 0.25rem 0.7rem;
   font-size: 0.82rem;
@@ -751,6 +942,12 @@ a {
   border-radius: 999px;
   white-space: nowrap;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
+}
+
+/* Bande « floue » (M6, distance=0) : le fond est posé en inline (couleur de
+   la bande : noir, rouge sombre, rouge clair, orange, vert, bleu). */
+.dm-guess-band {
+  color: #fff;
 }
 
 /* ---------- Contrôles MapLibre, thème nuit ---------- */

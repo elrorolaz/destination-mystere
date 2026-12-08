@@ -6,6 +6,8 @@
 // Le serveur reste seul maître de la vérité ; ce fichier ne contient aucune
 // logique de jeu, uniquement des formes de données.
 
+import type { DistanceBand } from "./format/distance-band.ts";
+
 export type PublicStatus = "ACTIVE" | "WON" | "LOST";
 
 /** Statut d'une manche (itinéraire) du match : PENDING = pas encore commencée. */
@@ -24,8 +26,17 @@ export interface PublicCityInfo {
 export interface PublicGuess {
   attemptNumber: number;
   city: PublicCityInfo;
-  /** Distance orthodromique ville devinée → destination, en km (§1.2). */
-  distanceKm: number;
+  /**
+   * Distance orthodromique ville devinée → destination, en km (§1.2).
+   * **null quand la partie est configurée sans distance précise** (M6,
+   * distance=0) : la seule indication servie est alors `distanceBand`.
+   */
+  distanceKm: number | null;
+  /**
+   * Bande « floue » de la distance au but (mot + couleur, M6) — servie
+   * UNIQUEMENT quand la partie est configurée sans distance précise.
+   */
+  distanceBand: DistanceBand | null;
   correct: boolean;
 }
 
@@ -61,8 +72,10 @@ export interface PublicRouteResult {
   origin: PublicCityInfo | null;
   /** Destination — révélée quand la manche est terminée (§7). */
   destination: PublicCityInfo | null;
-  /** Distance du dernier essai à la destination (manche terminée). */
+  /** Distance du dernier essai à la destination (manche terminée). Null si distance masquée. */
   lastDistanceKm: number | null;
+  /** Bande floue du dernier essai (manche terminée), servie si distance masquée (M6). */
+  lastBand: DistanceBand | null;
   /**
    * Historique des essais de la manche en carrés (🟥/🟩) — repris tel quel
    * dans le texte de partage (aucun nom de ville : pas de spoiler).
@@ -94,10 +107,20 @@ export interface PublicChallengeState {
    * affichées et cliquables sur la carte pendant la manche.
    */
   destMinPopulation: number;
-  /** Vrai quand les 3 manches sont terminées → écran de résultat final. */
+  /** Vrai quand toutes les manches sont terminées → écran de résultat final. */
   matchFinished: boolean;
   /** Somme des scores des manches terminées. */
   totalScore: number;
+  /**
+   * Afficher la distance au but après chaque essai (paramètre de la partie,
+   * M6) : quand false, `distanceKm` des guesses vaut null. Quotidien : true.
+   */
+  showDistance: boolean;
+  /**
+   * Périmètre du match : "europe" | "france" | "tutorial" (à la demande),
+   * null pour le quotidien. Sert au centrage initial de la carte (france).
+   */
+  matchScope: string | null;
   /** Un résumé par itinéraire (3 entrées). */
   routeResults: PublicRouteResult[];
   // --- état de la manche courante ---
@@ -138,4 +161,31 @@ export interface CityMapPoint {
   lng: number;
   population: number;
   hasTrainStation: boolean;
+}
+
+/** Résumé d'une manche du match du jour, pour l'écran d'accueil. */
+export interface HomeRouteSummary {
+  /** 1..ROUTE_COUNT. */
+  index: number;
+  status: PublicRouteStatus;
+  score: number;
+  /** Carrés 🟥/🟩 des essais de la manche (texte de partage, anti-spoiler). */
+  squares: string;
+}
+
+/**
+ * Résumé du match du jour pour l'écran d'accueil (GET /api/home). Ne contient
+ * JAMAIS de destination ni de journey (§7) : uniquement des statuts, des
+ * scores et des carrés — la partie du jour y reste masquée tant qu'elle est
+ * en cours.
+ */
+export interface HomeSummary {
+  /** Clé AAAA-MM-JJ du défi, fuseau Europe/Paris. */
+  date: string;
+  /** Au moins un essai joué aujourd'hui (sinon la partie n'a pas commencé). */
+  played: boolean;
+  /** Les ROUTE_COUNT manches sont terminées → le score est définitif. */
+  matchFinished: boolean;
+  totalScore: number;
+  routes: HomeRouteSummary[];
 }

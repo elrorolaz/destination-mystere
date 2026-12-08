@@ -1,0 +1,122 @@
+// Filtrage des villes PAR PÉRIMÈTRE (M6) : chaque périmètre (scope) de partie
+// à la demande est décrit par un ScopeFilter — prédicats sur le départ et la
+// destination, tirage avion autorisé ou non, bornes de distance. La sélection
+// de paire (selectAdHocPair) ne connaît QUE le filtre reçu : ajouter un nouveau
+// périmètre = ajouter une entrée dans SCOPE_FILTERS, sans toucher au reste.
+
+import { haversineKm } from "../lib/geo/haversine.ts";
+import type { CityRecord } from "../lib/geo/types.ts";
+import type { OnDemandScope } from "../lib/on-demand.ts";
+import {
+  MAX_KM_EU,
+  MAX_KM_EU_TRAIN,
+  MAX_KM_FR,
+  MIN_KM_EU_AIR,
+  MIN_KM_EU_TRAIN,
+  MIN_KM_FR,
+  NO_AIR_PROBABILITY,
+} from "./daily-challenge.ts";
+import { pick, prngFromDateKey } from "./prng.ts";
+
+/** Décrit un périmètre de partie à la demande. */
+export interface ScopeFilter {
+  /** Libellé affiché. */
+  label: string;
+  /** Prédicat sur la ville de DÉPART (ex. France + gare). */
+  origin: (c: CityRecord) => boolean;
+  /** Prédicat sur la ville de DESTINATION (hors seuil de population, appliqué à part). */
+  destination: (c: CityRecord) => boolean;
+  /** Tirage : renvoie true si l'avion est autorisé pour ce tirage. */
+  allowAirDraw: (rng: () => number) => boolean;
+  /** Borne min de distance (km) selon que l'avion est autorisé. */
+  minKm: (allowAir: boolean) => number;
+  /** Borne max de distance (km) selon que l'avion est autorisé. */
+  maxKm: (allowAir: boolean) => number;
+  /**
+   * Pays des villes ÉLIGIBLES comme destination (filtre carte + snap) :
+   * "FR" pour un périmètre France, null = aucune restriction de pays.
+   */
+  destCountry: string | null;
+}
+
+/**
+ * Les périmètres connus. « europe » = départ France (gare) → destination
+ * Europe hors France, avion possible (40 % de tirages 100 % terrestre comme
+ * le quotidien). « france » = départ et arrivée en France, 100 % rail.
+ */
+export const SCOPE_FILTERS: Record<OnDemandScope, ScopeFilter> = {
+  europe: {
+    label: "Europe",
+    origin: (c) => c.country === "FR" && c.hasTrainStation,
+    destination: (c) => c.country !== "FR",
+    allowAirDraw: (rng) => rng() >= NO_AIR_PROBABILITY,
+    minKm: (allowAir) => (allowAir ? MIN_KM_EU_AIR : MIN_KM_EU_TRAIN),
+    maxKm: (allowAir) => (allowAir ? MAX_KM_EU : MAX_KM_EU_TRAIN),
+    destCountry: null, // Europe : pas de restriction de pays sur la carte
+  },
+  france: {
+    label: "France & train",
+    origin: (c) => c.country === "FR" && c.hasTrainStation,
+    destination: (c) => c.country === "FR",
+    allowAirDraw: () => false, // 100 % rail : jamais d'avion
+    minKm: () => MIN_KM_FR,
+    maxKm: () => MAX_KM_FR,
+    destCountry: "FR", // seules les villes françaises sont affichées/cliquables
+  },
+};
+
+/** Pays des villes éligibles pour un périmètre (null = aucune restriction). */
+export function destCountryForScope(scope: OnDemandScope): string | null {
+  return SCOPE_FILTERS[scope].destCountry;
+}
+
+export interface AdHocPair {
+  origin: CityRecord;
+  dest: CityRecord;
+  allowAir: boolean;
+}
+
+export interface SelectAdHocOptions {
+  /** Restreint aux villes de référence de cluster (affichées/cliquables). */
+  isRef?: (cityId: string) => boolean;
+  /** Paires « originId>destId » déjà prises (itinéraires distincts du match). */
+  exclude?: ReadonlySet<string>;
+}
+
+/**
+ * Sélection d'une paire pour un match à la demande — fonction PURE, testée :
+ * le périmètre n'intervient QUE via `filter` (ScopeFilter). Le seuil de
+ * population (`minPopulation`, selon la difficulté choisie) ne filtre QUE la
+ * destination. PRNG seedé par `seedKey` (+ attempt) : reproductible.
+ */
+export function selectAdHocPair(
+  cities: readonly CityRecord[],
+  seedKey: string,
+  filter: ScopeFilter,
+  minPopulation: number,
+  attempt = 0,
+  opts: SelectAdHocOptions = {},
+): AdHocPair | null {
+  const onlyRefs = (c: CityRecord): boolean => !opts.isRef || opts.isRef(c.id);
+  const rng = prngFromDateKey(attempt === 0 ? seedKey : seedKey + "#" + attempt);
+  const origins = cities.filter((c) => filter.origin(c) && onlyRefs(c));
+  if (origins.length === 0) return null;
+  const dests = cities.filter(
+    (c) => filter.destination(c) && c.population >= minPopulation && onlyRefs(c),
+  );
+  if (dests.length === 0) return null;
+
+  const allowAir = filter.allowAirDraw(rng);
+  const minKm = filter.minKm(allowAir);
+  const maxKm = filter.maxKm(allowAir);
+  for (let i = 0; i < 200; i++) {
+    const origin = pick(rng, origins);
+    const dest = pick(rng, dests);
+    if (!origin || !dest || dest.id === origin.id) continue;
+    if (opts.exclude?.has(origin.id + ">" + dest.id)) continue;
+    const km = haversineKm(origin.lat, origin.lng, dest.lat, dest.lng);
+    if (km < minKm || km > maxKm) continue;
+    return { origin, dest, allowAir };
+  }
+  return null;
+}

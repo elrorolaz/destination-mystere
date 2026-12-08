@@ -44,8 +44,10 @@ async function main() {
       continue;
     }
     if (force && existing) {
-      await db.dailyRoute.delete({
-        where: { challengeDate_routeIndex: { challengeDate: date, routeIndex: slot } },
+      // deleteMany (idempotent) : deux exécutions --force concurrentes ne doivent
+      // pas planter avec P2025 « No record was found for a delete. ».
+      await db.dailyRoute.deleteMany({
+        where: { challengeDate: date, routeIndex: slot },
       });
     }
 

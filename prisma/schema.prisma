@@ -81,15 +81,18 @@ model User {
   stats        UserStats?
 }
 
-// GameSession = le MATCH du jour pour un joueur (les 3 itinéraires).
+// GameSession = le MATCH pour un joueur : quotidien (mode DAILY, une ligne par
+// date) ou à la demande (mode ON_DEMAND, lié à un AdHocMatch, M6).
 // Une manche (un itinéraire) = une RouteSession.
 model GameSession {
   id            String    @id @default(cuid())
   userId        String? // M4 : compte authentifié
   guestKey      String? // M3 : invité (cookie httpOnly)
-  challengeDate DateTime
+  mode          String    @default("DAILY") // DAILY | ON_DEMAND
+  challengeDate DateTime? // renseigné si DAILY (null si ON_DEMAND)
+  adHocMatchId  String? // renseigné si ON_DEMAND
   status        String // ACTIVE tant qu'une manche est en cours, DONE à la fin du match
-  currentRouteIndex Int   @default(1) // manche en cours (1..3)
+  currentRouteIndex Int   @default(1) // manche en cours (1..routeCount)
   totalScore    Int       @default(0) // somme des scores des manches terminées
   // DÉPRÉCIÉS (miroir de la manche courante avant le match en 3 itinéraires).
   attemptCount  Int?
@@ -98,13 +101,40 @@ model GameSession {
   finishedAt    DateTime?
 
   user           User?          @relation(fields: [userId], references: [id])
-  dailyChallenge DailyChallenge @relation(fields: [challengeDate], references: [challengeDate])
+  dailyChallenge DailyChallenge? @relation(fields: [challengeDate], references: [challengeDate])
+  adHocMatch     AdHocMatch?    @relation(fields: [adHocMatchId], references: [id])
   routeSessions  RouteSession[]
 
-  // Anti-triche : une seule partie (match) par joueur et par jour (§7).
+  // Anti-triche : une seule partie (match) par joueur et par jour (§7) ;
+  // un seul match à la demande actif par joueur (§1.5).
   @@unique([userId, challengeDate])
   @@unique([guestKey, challengeDate])
+  @@unique([guestKey, adHocMatchId])
   @@index([challengeDate, status])
+  @@index([guestKey, mode])
+}
+
+// Match généré À LA DEMANDE (M6, §1.5) : périmètre (scope), difficulté et
+// nombre de tours choisis sur /a-la-demande ; les itinéraires sont calculés
+// à la création puis stockés ici — JAMAIS envoyés au client avant la fin de
+// la manche concernée (§7). Le tutoriel est un match à la demande à 1 tour
+// bâti sur le fixture (scope "tutorial").
+model AdHocMatch {
+  id         String   @id @default(cuid())
+  guestKey   String?
+  userId     String?
+  scope      String // "europe" | "france" | "tutorial"
+  difficulty String // "easy" | "normal" | "hard"
+  rounds     Int // 1 (tutoriel) ou 3..5
+  showDistance Boolean @default(true) // afficher la distance au but après chaque essai
+  seed       String // graine aléatoire de la génération
+  routes     Json // [{ routeIndex, originCityId, destCityId, journey, totalDurationMin }]
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime? // nettoyage des matchs abandonnés
+
+  sessions GameSession[]
+
+  @@index([guestKey, scope])
 }
 
 // Une manche = un itinéraire du jour joué par le match (GameSession).

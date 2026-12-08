@@ -1,6 +1,6 @@
 # 🚆 Destination Mystère — Spécifications & document d'instructions
 
-> **Jeu quotidien de devinette d'itinéraire.** Chaque jour, le système génère un trajet entre une ville française (avec gare) et une ville européenne, calculé en transports en commun uniquement. Le joueur ne voit que la ville de départ et la durée totale ; il doit localiser la destination sur une carte. Les indices se débloquent essai après essai.
+> **Jeu de devinette d'itinéraire en plusieurs modes.** Le mode **quotidien** génère chaque jour un trajet entre une ville française (avec gare) et une ville européenne, calculé en transports en commun uniquement ; deux modes **à la demande** (5 trajets à difficulté modulable, et France & train) sont générés à la volée (§1.5). Le joueur ne voit que la ville de départ et la durée totale ; il doit localiser la destination sur une carte. Les indices se débloquent essai après essai.
 
 **Noms de code possibles :** *Destination Mystère*, *Terminus*, *Dernier Arrêt*, *Cap Final*.
 
@@ -31,6 +31,7 @@
 | **Après l'échec 6** | Révélation de la destination + score de proximité sur la **dernière** réponse (d < 300 km) |
 
 - **Maximum : 6 essais.** Une proposition est juste si la ville rattachée au clic est la ville de destination.
+- **Au démarrage d'une partie, seules la ville de départ et la durée totale sont affichées** — pas d'écran de règles (M6) ; les règles s'apprennent via le **tutoriel** lancé depuis l'accueil (`/jouer?tutoriel=1` : partie de démonstration sur le fixture, 1 tour, rejouable). Le bouton « Accueil » n'apparaît qu'à la **fin de la partie** (écran de résultat final), jamais après une manche intermédiaire.
 - Après chaque clic, afficher la ville devinée sur la carte (épingle) **et la distance à vol d'oiseau entre la ville devinée et la destination secrète** (« à X km du but »), pour que le joueur puisse s'orienter.
 
 ### 1.3 Score
@@ -47,7 +48,7 @@
 
 - **Multiplicateur par itinéraire** (match en 3 itinéraires, difficulté échelonnée) : le score de la manche est multiplié par **×1 pour le 1ᵉʳ itinéraire, ×1,5 pour le 2ᵉ, ×2 pour le 3ᵉ** (le plus difficile rapporte le plus) ; le score final est le total des trois manches multipliées.
 - **Difficulté échelonnée** : la **destination** du 1ᵉʳ itinéraire est tirée parmi les **villes majeures (≥ 50 000 hab.)**, celle du 2ᵉ parmi les villes **≥ 20 000 hab.**, celle du 3ᵉ parmi **toutes les villes du corpus** (seuil `minPopulationForSlot`, appliqué à la destination uniquement — le départ peut être n'importe quelle ville du corpus à chaque itinéraire). Le niveau est affiché sur chaque itinéraire et **seules les villes possibles (≥ seuil) sont affichées et cliquables** pendant la manche : filtre serveur dans `/api/cities` (constellation) et dans le snap de `/api/guess` et `/api/snap` (`getSnapperForFloor`, seuil lu depuis la session).
-- **Une seule partie par jour en production** : pas de « rejouer » à l'écran final (`DELETE /api/session` refusé hors développement) ; l'écran final propose un **partage du résultat** (WhatsApp, X, feuille de partage système) dont le texte ne contient **jamais les itinéraires** (date + carrés 🟥/🟩 + points uniquement, anti-spoiler).
+- **Une seule partie quotidienne par jour en production** (modes à la demande : illimité, §1.5) : pas de « rejouer » à l'écran final du mode quotidien (`DELETE /api/session` refusé hors développement) ; l'écran final propose un **partage du résultat** (WhatsApp, X, feuille de partage système) dont le texte ne contient **jamais les itinéraires** (date + carrés 🟥/🟩 + points uniquement, anti-spoiler).
 - Classement du jour trié par **score décroissant**, puis par **temps de résolution** (horodatage serveur) croissant pour départager les égalités.
 - Statistiques joueur : série de jours consécutifs joués (*streak*), moyenne de score, taux de réussite.
 
@@ -65,6 +66,36 @@ flowchart TD
   H --> C
   G -- "Non" --> I["Révélation de la destination, score de proximité (§1.3)"]
 ```
+
+---
+
+### 1.5 Modes de jeu
+
+Trois modes, un **moteur commun** : quelle que soit la partie, une manche se joue en **6 essais maximum** avec les indices A→E de §1.2 et le score de §1.3 ; la destination et le tracé de l'itinéraire ne sont révélés qu'en fin de manche. Le tracé est demandé dès la fin de la manche et **jamais affiché sur la manche suivante** : côté client, un compteur de requête (`traceReqRef` dans `GameScreen.tsx`) ignore toute réponse de tracé arrivée en retard (passage à l'itinéraire suivant / reroll entre-temps).
+
+| Mode | `GameMode` | Manches | Génération | Difficulté | Unicité de partie |
+|---|---|---|---|---|---|
+| **Quotidien** | `DAILY` | 3 itinéraires, multiplicateurs ×1 / ×1,5 / ×2, seuils de destination 50 000 / 20 000 / toutes les villes (§1.3) | cron 05:00, PRNG seedé par la date (`date`, `date#r2`, `date#r3`) — identique pour tous les joueurs | échelonnée par slot | **1 partie / joueur / jour**, classement du jour |
+| **À la demande** | `ON_DEMAND` | **3 à 5 itinéraires** (`rounds`, choisi au lancement), multiplicateurs échelonnés de ×1 à ×2 sur les N manches (proposition : linéaires, ex. 5 manches → ×1 / ×1,25 / ×1,5 / ×1,75 / ×2) | **à la volée** à la création du match (`POST /api/match`), seed aléatoire, itinéraires calculés par le même planner, vérifiés (§6) et **stockés en base** (`AdHocMatch`, §4) | **modulable : périmètre + 3 niveaux + nombre de tours choisis au lancement** (ci-dessous) | illimité (rate limiting, §7), pas de classement |
+
+Le mode à la demande se configure sur une page dédiée (`/a-la-demande`, atteinte depuis l'écran d'accueil `/`) avec trois réglages transmis ensuite à `/jouer` en query string (`?scope=…&difficulty=…&rounds=…`) :
+
+- **Périmètre** (`scope`) : `europe` (train + avion, comme le quotidien) ou `france` (**France & train** : départ et arrivée = villes françaises avec gare, **100 % rail**, `forceZone = 'fr'`, `allowAir = false`). Le périmètre filtre aussi les villes affichées/cliquables : `ScopeFilter.destCountry` (ex. `"FR"`) est appliqué côté serveur dans `/api/cities` et le snap (`getSnapperForFloor(floor, country)`) — les villes inéligibles ne sont jamais servies — et la carte démarre centrée sur le pays du périmètre (France) ;
+- **Difficulté** (`difficulty`) : 3 niveaux selon la taille des villes autorisées comme destination — mêmes seuils que le quotidien ;
+- **Nombre de tours** (`rounds`) : entier entre 3 et 5 ;
+- **Distance au but** (`showDistance`, query `distance=0/1`) : quand false, le serveur ne sert **aucun kilométrage** (`PublicGuess.distanceKm = null`, `lastDistanceKm = null`) ; chaque essai ne renvoie qu'une **bande floue** (`PublicGuess.distanceBand`, `lastBand`) — mot + couleur selon la distance : *ultra lointain* (noir, ≥ 2000 km), *très lointain* (rouge sombre, ≥ 1000), *lointain* (rouge clair, ≥ 500), *distance moyenne* (orange, ≥ 200), *proche* (vert, ≥ 100), *très proche* (bleu, < 100). **Périmètre France : seuils divisés par deux** (`distanceBandFor`, `src/lib/format/distance-band.ts`).
+
+| Niveau | `Difficulty` | Destinations autorisées (tous périmètres) |
+|---|---|---|
+| Facile | `EASY` | villes ≥ 50 000 hab. |
+| Normal | `NORMAL` | villes ≥ 20 000 hab. |
+| Difficile | `HARD` | toutes les villes du corpus |
+
+Le **tutoriel** est un cas particulier du mode à la demande : `POST /api/match { tutorial: true }` crée un match `scope = "tutorial"`, 1 tour, bâti sur le fixture figé (`data/fixtures/demo-journey.json`) — la partie générique qui explique comment jouer, lancée depuis le panneau tutoriel de l'accueil. Des **panneaux tutoriel** s'y affichent (un à la fois, en bas à gauche, validés par « Compris » et mémorisés en sessionStorage par match) : au démarrage, principe du jeu + où voir départ / durée / essais ; après la 1ʳᵉ tentative, signification de la distance (ou de la bande colorée si distance masquée) ; à chaque indice A→E débloqué, où le trouver et ce qu'il signifie. Logique : `src/lib/tutorial.ts` (`tutorialPanelsFor`, testée) ; rendu : `src/components/game/TutorialPanels.tsx`.
+
+Le niveau s'affiche sur chaque manche et **seules les villes possibles sont affichées et cliquables** pendant la manche (même filtre serveur que le quotidien : `/api/cities`, snap de `/api/guess` et `/api/snap`).
+
+**Règles communes aux modes à la demande** : le match est créé par le serveur (`POST /api/match` avec `scope` + `difficulty` + `rounds`) ; les itinéraires sont générés et vérifiés comme en quotidien puis stockés — la partie est **rejouable** et **déterministe** tant que le match existe. Pas de classement (score purement personnel). Rate limiting : **un seul match à la demande actif par joueur** à la fois, et un nombre limité de créations par jour (ex. 10). L'écran d'accueil (`/`) affiche l'état du match quotidien via `GET /api/home` — **en lecture seule** : aucune session créée, aucun itinéraire généré depuis l'accueil.
 
 ---
 
@@ -115,7 +146,9 @@ destination-mystere/
 ├── src/
 │   ├── app/
 │   │   ├── layout.tsx
-│   │   ├── page.tsx                        # Accueil : défi du jour, streak
+│   │   ├── page.tsx                        # Accueil (M6) : panneau quotidien (GET /api/home) + accès partie à la demande
+│   │   ├── a-la-demande/
+│   │   │   └── page.tsx                    # Config partie à la demande : périmètre, difficulté, tours (3–5)
 │   │   ├── jouer/
 │   │   │   └── page.tsx                    # Écran de jeu (carte + indices)
 │   │   ├── classement/
@@ -125,6 +158,10 @@ destination-mystere/
 │   │   ├── inscription/page.tsx
 │   │   └── api/
 │   │       ├── challenge/route.ts          # GET  : défi du jour (payload masqué)
+│   │       ├── home/route.ts               # GET  : résumé du match du jour pour l'accueil (lecture seule, M6)
+│   │       ├── match/route.ts              # POST : crée/reprend un match à la demande ; GET : état du match actif
+│   │       ├── match/guess/route.ts        # POST : proposition (lat/lng) sur le match à la demande
+│   │       ├── match/next/route.ts         # POST : itinéraire suivant du match à la demande
 │   │       ├── guess/route.ts              # POST : proposer un point (lat/lng du clic)
 │   │       ├── hint/route.ts               # GET  : indices déjà débloqués (jamais +)
 │   │       ├── leaderboard/route.ts
@@ -158,6 +195,8 @@ destination-mystere/
 │   └── server/                 # Logique métier — uniquement côté serveur
 │       ├── game-service.ts     # État de partie, essais, déblocage d'indices, score
 │       ├── daily-challenge.ts   # Sélection déterministe du duo de villes (seed = date)
+│       ├── ad-hoc-match.ts      # Génération à la volée des matchs à la demande (§1.5) + tutoriel
+│       ├── scope-filters.ts     # Filtres de villes PAR PÉRIMÈTRE (paramétré, §1.5)
 │       ├── scoring.ts
 │       ├── hints.ts            # Projette un itinéraire en indices A/B/C/D
 │       └── routing/
@@ -184,6 +223,7 @@ erDiagram
     CITY ||--o{ DAILY_CHALLENGE : "depart"
     CITY ||--o{ DAILY_CHALLENGE : "destination"
     DAILY_CHALLENGE ||--o{ GAME_SESSION : "propose"
+    AD_HOC_MATCH ||--o{ GAME_SESSION : "contient"
     USER ||--o{ GAME_SESSION : "joue"
     GAME_SESSION ||--o{ GUESS : "contient"
     USER ||--o{ USER_STATS : "possede"
@@ -208,11 +248,25 @@ erDiagram
     GAME_SESSION {
         string id PK
         string userId FK
-        date challengeDate FK
+        string mode "GameMode : DAILY | ON_DEMAND"
+        date challengeDate FK "renseigné si DAILY"
+        string adHocMatchId FK "renseigné si mode à la demande"
         string status "ACTIVE | WON | LOST"
         int attemptCount
         int score
         datetime finishedAt
+    }
+    AD_HOC_MATCH {
+        string id PK
+        string mode "ON_DEMAND"
+        string scope "europe | france (France & train : 100 % rail) | tutorial"
+        string difficulty "EASY | NORMAL | HARD"
+        int rounds "1 (tutoriel) ou 3..5"
+        boolean showDistance "false = aucune distance au but servie (distance=0)"
+        string seed "graine aléatoire de la génération"
+        json routes "les N itinéraires (journey complets), §1.5"
+        datetime createdAt
+        datetime expiresAt "nettoyage des matchs abandonnés"
     }
     GUESS {
         string id PK
@@ -238,6 +292,8 @@ erDiagram
         int gamesWon
     }
 ```
+
+- **Unicité** : `DAILY` → une session par (joueur, `challengeDate`) ; modes à la demande → une session par (joueur, `adHocMatchId`), avec **un seul match à la demande actif par joueur** (§1.5).
 
 **Contenu de `journey` (JSON)** — c'est la structure pivot du jeu :
 
@@ -319,6 +375,7 @@ NEXT_PUBLIC_MAP_TILES_URL=https://tiles.openfreemap.org/styles/liberty
 4. **Stockage** dans `DailyChallenge` (une ligne par date, upsert).
 5. **Repli (fallback)** : si les APIs échouent, réutiliser un itinéraire de la réserve (`data/` ou table `FallbackRoute`) plutôt que de laisser le jour sans défi. Générer systématiquement le défi de **J+1** en avance.
 6. **Budget API** : quelques requêtes par jour maximum, très en dessous du quota SNCF.
+7. **Mode à la demande (§1.5)** : pas de cron — la génération a lieu **à la création du match** (`POST /api/match` avec `scope` + `difficulty` + `rounds`) : seed aléatoire (`crypto`), sélection des paires selon le périmètre et le niveau (mêmes contraintes que ci-dessus, plus les filtres : `scope = 'france'` = départ et destination en France avec gare, `forceZone = 'fr'`, `allowAir = false`), calcul et **vérification identiques** au quotidien (chaînage, legs rejoués à leur horaire, optimalité), puis stockage des `rounds` itinéraires dans `AdHocMatch.routes`. Le match est ensuite servi depuis la base, sans régénération par joueur. Repli sur le fixture si la génération échoue.
 
 ---
 
@@ -333,6 +390,7 @@ Le client ne doit **jamais** pouvoir deviner la destination par inspection du co
 - **Limitation de débit** sur `/api/guess` (ex. 1 req/s) et vérification d'authentification.
 - La révélation complète (`journey`) n'est renvoyée qu'à la fin de partie (victoire ou 6 échecs), ou après la fin de la journée pour les curieux qui n'ont pas joué (page archives).
 - Le tracé de l'itinéraire sur la carte n'apparaît qu'à l'écran de fin.
+- **Modes à la demande** : les `journey` du match sont stockés dans `AdHocMatch` et servis manche par manche exactement comme le quotidien — **jamais de `journey` avant la fin de la manche**. Rate limiting sur `POST /api/match` (un seul match actif par joueur, ex. max 10 créations/jour), en plus de la limite sur `/api/guess`.
 
 ---
 
@@ -358,6 +416,12 @@ Le client ne doit **jamais** pouvoir deviner la destination par inspection du co
 **M5 — Finition.** Partage du résultat (texte type « 🟩⬜ Trouvé en 3 essais ! » sans révéler la destination), archives publiques des anciens défis, statistiques joueur, page « Comment jouer ».
 ✔ Critères : le partage ne fuite aucune information sur les défis non joués.
 
+**M6 — Écran principal et configuration à la demande.** ✅ Réalisé. Page d'accueil `/` (page par défaut) : panneau **quotidien** mis en avant — « jouer » tant que la partie n'est pas jouée, **score affiché une fois terminée** (via `GET /api/home`, lecture seule : aucune session créée ni itinéraire généré depuis l'accueil) — panneau **à la demande** menant à `/a-la-demande` (périmètre `europe` / `france`, difficulté `EASY` / `NORMAL` / `HARD`, tours 3–5, transmis à `/jouer` en query string `?scope=…&difficulty=…&rounds=…`) et panneau **tutoriel** (`/jouer?tutoriel=1`). Bouton « Accueil » sur les écrans de fin de partie ; écran d'intro des règles retiré (départ + durée seuls au démarrage).
+✔ Critères : `GET /api/home` ne contient ni destination ni journey (§7) et ne crée rien en base ; `/` et `/a-la-demande` rendent ; tests unitaires (`home`, `on-demand`) ; build OK.
+
+**M6b — Génération des parties à la demande.** ✅ Réalisé. `POST /api/match` (`scope` + `difficulty` + `rounds`, ou `{tutorial:true}`), modèles `AdHocMatch` + `GameSession.mode`, N = 3 à 5 manches avec multiplicateurs échelonnés de ×1 à ×2 (`routeScoreMultiplier(i, N)`), filtre serveur des villes cliquables selon le niveau ; le **périmètre filtre via `SCOPE_FILTERS`** (paramétré : prédicats + tirage avion + bornes) — `france` = 100 % rail entre villes françaises avec gare. Un seul match actif par joueur (même config = reprendre, `fresh=true` = nouveau), rate limit 10 créations/jour. Tutoriel = match 1 tour sur le fixture. `GET /api/match`, `POST /api/match/guess`, `POST /api/match/next`, `/api/route-geometry?match=adhoc`.
+✔ Critères : un match de N itinéraires vérifiés est généré à la volée et rejouable ; aucun `journey` n'est renvoyé avant la fin de la manche ; le mode quotidien reste limité à 1 partie/joueur/jour ; tests unitaires (`scope-filters`, `adhoc-state`, `scoring` N manches, `public-state` à N manches).
+
 ---
 
 ## 9. Prompt maître à passer au modèle
@@ -381,6 +445,9 @@ correspondance intermédiaire, (E) pays de la destination (après le 5e échec :
 reste alors qu'un seul essai). 6 essais maximum ; score de 1000 (1er essai) à 250 (6e),
 multiplié par itinéraire (×1 / ×1,5 / ×2) ; en cas d'échec au 6e, score de proximité
 dégressif sur la dernière réponse : 250 × (1 − d/300), 0 si d dépasse 300 km.
+À terme, le jeu proposera plusieurs modes de jeu (quotidien + partie à la demande :
+périmètre Europe ou France & train, difficulté et nombre de tours au choix,
+cf. §1.5 du document) ; le mode quotidien reste le mode de référence.
 
 RÈGLES NON NÉGOCIABLES
 1. Logique 100 % côté serveur : la destination et l'itinéraire complet ne sont JAMAIS
@@ -437,3 +504,4 @@ formatées à l'affichage ; commits/étapes courts et lisibles.
 3. **Curseur de difficulté.** Ajouter plus tard un filtrage des destinations par distance (ex. défis « courts » en début de semaine, longs le week-end) — le champ `journey` et la graine datée le permettent sans migration.
 4. **Villes ambiguës.** Décider de la politique pour les homonymes (ex. Saint-Étienne) : identification par `id` GeoNames, jamais par nom.
 5. **Seuil de population des villes « devinables ».** Constat M1 : autour des grandes villes, des communes de 5 000–10 000 habitants captent les clics approchants (à 20 km de Reims, le clic rattache à Bétheny, Épernay ou Fismes). Options : (a) garder la règle stricte > 5 000 hab. (comportement actuel, fidèle à la demande initiale) ; (b) réserver les villes devinables à un seuil supérieur (ex. > 15 000 hab.) tout en rattachant le clic sur le jeu complet — le joueur verrait « proche de X » quand il vise une banlieue. Décision attendue avant le jalon M3 (elle change le référentiel de comparaison, pas l'algorithme).
+6. **Mode à la demande (§1.5).** Décisions prises à l'écran (M6) : périmètre `europe` / `france`, difficulté = 3 seuils de population, tours 3–5. Restent ouverts : multiplicateurs exacts échelonnés de ×1 à ×2 sur N manches (proposé : linéaires, ex. 5 manches → ×1 / ×1,25 / ×1,5 / ×1,75 / ×2) ; classement ou non pour les parties à la demande (proposé : non, score personnel) ; quota de créations de matchs par jour (proposé : 10 créations, 1 match actif à la fois).

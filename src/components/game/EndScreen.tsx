@@ -126,7 +126,13 @@ export default function EndScreen({
               {state.guesses.map((g) => (
                 <li key={g.attemptNumber} className={g.correct ? "dm-guess-won" : ""}>
                   {g.city.name} ({g.city.country}) —{" "}
-                  {g.correct ? "trouvé 🎉" : g.distanceKm + " km du but"}
+                  {g.correct
+                    ? "trouvé 🎉"
+                    : state.showDistance && g.distanceKm !== null
+                      ? g.distanceKm + " km du but"
+                      : g.distanceBand
+                        ? " " + g.distanceBand.label
+                        : "non trouvé"}
                 </li>
               ))}
             </ol>
@@ -200,6 +206,8 @@ export default function EndScreen({
           <button className="dm-btn dm-share" type="button" onClick={copyShare}>
             {copied ? "Copié ✔" : "Copier mon résultat"}
           </button>
+          {/* Le bouton « Accueil » n'existe qu'à la FIN de la partie (écran
+              final, FinalScreen) — pas après chaque itinéraire (M6). */}
           <button className="dm-btn dm-btn-primary dm-next-route" type="button" onClick={onNext}>
             {nextLabel}
           </button>

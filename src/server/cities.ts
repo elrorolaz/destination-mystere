@@ -13,7 +13,7 @@ import { createSnapper, type Snapper } from "../lib/geo/snap.ts";
 import { haversineKm } from "../lib/geo/haversine.ts";
 import { buildClusterIndex, type ClusterIndex } from "../lib/geo/clusters.ts";
 
-interface CityCache {
+export interface CityCache {
   cities: CityRecord[];
   snapper: Snapper;
   clusters: ClusterIndex;
@@ -69,33 +69,41 @@ export async function getSnapper(): Promise<Snapper> {
   return cache.snapper;
 }
 
-// Snappeurs filtrés par seuil de population (cache par seuil) : pendant une
-// manche, seules les villes « possibles » (population ≥ seuil de la
-// destination de l'itinéraire courant) sont cliquables — un clic est rattaché
-// à la ville la plus proche PARMI LES VILLES AUTORISÉES.
-const snappersByFloor = new Map<number, Snapper>();
+// Snappeurs filtrés par seuil de population et pays (cache par combinaison) :
+// pendant une manche, seules les villes « possibles » (population ≥ seuil de
+// la destination de l'itinéraire courant, et pays du périmètre quand le match
+// est à la demande, ex. France) sont cliquables — un clic est rattaché à la
+// ville la plus proche PARMI LES VILLES AUTORISÉES.
+const snappersByFloor = new Map<string, Snapper>();
 
 /**
- * Snappeur restreint aux villes de population ≥ `minPopulation` : seules ces
- * villes sont « cliquables » (le snap aboutit sur la référence de cluster de la
- * ville autorisée la plus proche — la référence d'un cluster est toujours au
- * moins aussi peuplée que la ville elle-même, donc elle reste autorisée).
+ * Snappeur restreint aux villes de population ≥ `minPopulation` et,
+ * si `country` est renseigné, de ce pays : seules ces villes sont
+ * « cliquables » (le snap aboutit sur la référence de cluster de la ville
+ * autorisée la plus proche — la référence d'un cluster est toujours au moins
+ * aussi peuplée que la ville elle-même, donc elle reste autorisée).
  */
-export async function getSnapperForFloor(minPopulation: number): Promise<Snapper> {
+export async function getSnapperForFloor(
+  minPopulation: number,
+  country?: string | null,
+): Promise<Snapper> {
   const cache = await getCitiesCache();
   if (!cache) {
     throw new Error("Base de villes vide : npm run prepare:cities && npm run data:import");
   }
-  const cached = snappersByFloor.get(minPopulation);
+  const cacheKey = minPopulation + "|" + (country ?? "");
+  const cached = snappersByFloor.get(cacheKey);
   if (cached) return cached;
-  const allowed = cache.cities.filter((c) => c.population >= minPopulation);
+  const allowed = cache.cities.filter(
+    (c) => c.population >= minPopulation && (!country || c.country === country),
+  );
   const base = createSnapper(allowed.length > 0 ? allowed : cache.cities);
   const snapper: Snapper = (lat, lng) => {
     const r = base(lat, lng);
     const ref = cache.clusters.refCity(r.city);
     return { city: ref, distanceKm: haversineKm(lat, lng, ref.lat, ref.lng) };
   };
-  snappersByFloor.set(minPopulation, snapper);
+  snappersByFloor.set(cacheKey, snapper);
   return snapper;
 }
 

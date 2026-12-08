@@ -21,7 +21,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "../../../lib/db.ts";
 import { dedupeCitiesByName } from "../../../lib/cities-dedupe.ts";
 import { getCitiesCache } from "../../../server/cities.ts";
-import { currentRouteFloor } from "../../../server/game-service.ts";
+import { currentDestCountry, currentRouteFloor } from "../../../server/game-service.ts";
 import type { CityMapPoint } from "../../../lib/game-types.ts";
 
 export const dynamic = "force-dynamic";
@@ -43,9 +43,13 @@ export async function GET(req: NextRequest) {
   const maxLng = clampParam(params, "maxLng", -180, 180, 42);
   const zoomMinPopulation = clampParam(params, "minPopulation", 0, 20_000_000, 80_000);
   // Seuil de difficulté de la manche courante (serveur, depuis la session) :
-  // seules les villes possibles sont affichées.
+  // seules les villes possibles sont affichées. M6 : quand un match à la
+  // demande au périmètre restreint est actif (ex. France), seules les villes
+  // de ce pays sont servies — les villes inéligibles ne sont PAS affichées.
   const store = await cookies();
-  const floor = await currentRouteFloor(store.get(GUEST_COOKIE)?.value);
+  const guestKey = store.get(GUEST_COOKIE)?.value;
+  const floor = await currentRouteFloor(guestKey);
+  const destCountry = await currentDestCountry(guestKey);
   const minPopulation = Math.max(zoomMinPopulation, floor);
 
   const cache = await getCitiesCache();
@@ -58,6 +62,7 @@ export async function GET(req: NextRequest) {
       lat: { gte: minLat, lte: maxLat },
       lng: { gte: minLng, lte: maxLng },
       population: { gte: minPopulation },
+      ...(destCountry ? { country: destCountry } : {}),
     },
     select: {
       id: true,

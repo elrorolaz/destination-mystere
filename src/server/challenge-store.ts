@@ -254,12 +254,19 @@ export async function fallbackToFixtureChallenge(
   return seedFixtureChallenge(date, slot);
 }
 
+export interface FixtureJourney {
+  originCityId: string;
+  destCityId: string;
+  journey: Journey;
+}
+
 /**
- * Charge data/fixtures/demo-journey.json comme itinéraire `slot` du jour.
- * Tolérant : si un identifiant GeoNames manque en base (cities.europe.json non
- * régénéré, homonymie), repli sur une résolution par nom de ville.
+ * Charge le fixture figé data/fixtures/demo-journey.json SANS le stocker
+ * (réutilisé comme repli §6.5 et comme partie tutoriel M6). Tolérant : si un
+ * identifiant GeoNames manque en base (cities.europe.json non régénéré,
+ * homonymie), repli sur une résolution par nom de ville.
  */
-async function seedFixtureChallenge(date: Date, slot: number): Promise<RouteWithCities | null> {
+export async function loadFixtureJourney(): Promise<FixtureJourney | null> {
   const fixture = JSON.parse(
     readFileSync(
       path.join(process.cwd(), "data", "fixtures", "demo-journey.json"),
@@ -276,7 +283,7 @@ async function seedFixtureChallenge(date: Date, slot: number): Promise<RouteWith
 
   if (!origin || !dest) {
     console.error(
-      "DEV_FIXTURE : villes du fixture introuvables en base (originCityId=" +
+      "FIXTURE : villes du fixture introuvables en base (originCityId=" +
       fixture.originCityId +
       ", destCityId=" +
       fixture.destCityId +
@@ -285,7 +292,7 @@ async function seedFixtureChallenge(date: Date, slot: number): Promise<RouteWith
     return null;
   }
   if (!origin.hasTrainStation) {
-    console.error("DEV_FIXTURE : la ville de départ n'a pas de gare (§1.1).");
+    console.error("FIXTURE : la ville de départ n'a pas de gare (§1.1).");
     return null;
   }
 
@@ -295,8 +302,16 @@ async function seedFixtureChallenge(date: Date, slot: number): Promise<RouteWith
     totalDurationMin: cleanedSegments.reduce((a, s) => a + s.durationMin, 0),
     segments: cleanedSegments,
   };
+  return { originCityId: origin.id, destCityId: dest.id, journey };
+}
 
-  await storeRoute(date, slot, origin.id, dest.id, journey);
+/**
+ * Charge data/fixtures/demo-journey.json comme itinéraire `slot` du jour.
+ */
+async function seedFixtureChallenge(date: Date, slot: number): Promise<RouteWithCities | null> {
+  const loaded = await loadFixtureJourney();
+  if (!loaded) return null;
+  await storeRoute(date, slot, loaded.originCityId, loaded.destCityId, loaded.journey);
   return getRoute(date, slot);
 }
 

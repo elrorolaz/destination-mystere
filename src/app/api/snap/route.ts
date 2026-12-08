@@ -10,7 +10,11 @@
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { getSnapperForFloor } from "../../../server/cities.ts";
-import { currentRouteFloor } from "../../../server/game-service.ts";
+import {
+  currentDestCountry,
+  currentRouteFloor,
+  currentShowDistance,
+} from "../../../server/game-service.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -30,9 +34,15 @@ export async function GET(req: NextRequest) {
   }
   try {
     const store = await cookies();
+    const guestKey = store.get(GUEST_COOKIE)?.value;
+    // M6 : même filtre de périmètre que /api/cities et /api/guess (pays).
     const snapper = await getSnapperForFloor(
-      await currentRouteFloor(store.get(GUEST_COOKIE)?.value),
+      await currentRouteFloor(guestKey),
+      await currentDestCountry(guestKey),
     );
+    // M6 : partie configurée sans distance (distance=0) → le snap public ne
+    // sert AUCUNE distance (null), la popup n'affichera que la ville visée.
+    const showDistance = await currentShowDistance(guestKey);
     const { city, distanceKm } = snapper(lat, lng);
     return NextResponse.json({
       snap: {
@@ -40,7 +50,7 @@ export async function GET(req: NextRequest) {
         country: city.country,
         lat: city.lat,
         lng: city.lng,
-        distanceKm: Math.round(distanceKm * 10) / 10,
+        distanceKm: showDistance ? Math.round(distanceKm * 10) / 10 : null,
       },
     });
   } catch (e) {

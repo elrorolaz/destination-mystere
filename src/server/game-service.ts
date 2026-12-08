@@ -23,6 +23,12 @@ import {
 } from "./challenge-store.ts";
 import { getSnapperForFloor } from "./cities.ts";
 import { minPopulationForSlot } from "./daily-challenge.ts";
+import {
+  minPopulationForDifficulty,
+  type OnDemandDifficulty,
+} from "../lib/on-demand.ts";
+import { SCOPE_FILTERS } from "./scope-filters.ts";
+import { distanceBandFor } from "../lib/format/distance-band.ts";
 import { unlockedHints } from "./hints.ts";
 import {
   MAX_ATTEMPTS,
@@ -49,11 +55,42 @@ export class GameError extends Error {
  */
 export async function currentRouteFloor(guestKey: string | undefined): Promise<number> {
   if (!guestKey) return minPopulationForSlot(1);
+  // Partie à la demande en cours : le seuil vient de la difficulté choisie.
+  const adhoc = await getActiveAdHocSession(guestKey);
+  if (adhoc?.adHocMatch) {
+    return minPopulationForDifficulty(adhoc.adHocMatch.difficulty as OnDemandDifficulty);
+  }
   const challengeDate = challengeDateFromKey(parisDateKey());
   const session = await db.gameSession.findUnique({
     where: { guestKey_challengeDate: { guestKey, challengeDate } },
   });
   return minPopulationForSlot(session ? session.currentRouteIndex : 1);
+}
+
+/**
+ * Pays des villes éligibles (carte + snap) pour la partie en cours : "FR"
+ * quand un match à la demande au périmètre France est actif, null sinon
+ * (quotidien / Europe : aucune restriction de pays). Lu côté serveur depuis
+ * la session — jamais depuis un paramètre client. Filtre du ScopeFilter.
+ */
+export async function currentDestCountry(guestKey: string | undefined): Promise<string | null> {
+  if (!guestKey) return null;
+  const adhoc = await getActiveAdHocSession(guestKey);
+  const scope = adhoc?.adHocMatch?.scope;
+  if (scope === "europe" || scope === "france") return SCOPE_FILTERS[scope].destCountry;
+  return null;
+}
+
+/**
+ * La partie en cours affiche-t-elle la distance au but ? false quand un match
+ * à la demande est configuré avec distance=0 (M6) — dans ce cas AUCUNE
+ * distance n'est servie (ni au but, ni dans le snap public). Quotidien : true.
+ */
+export async function currentShowDistance(guestKey: string | undefined): Promise<boolean> {
+  if (!guestKey) return true;
+  const adhoc = await getActiveAdHocSession(guestKey);
+  if (adhoc?.adHocMatch) return adhoc.adHocMatch.showDistance;
+  return true;
 }
 
 /** Match du jour d'un invité, identifié par son cookie httpOnly (M3 ; M4 : comptes). */
@@ -155,11 +192,28 @@ function toPublicCity(c: CityCore) {
  * `routes` fait exactement ROUTE_COUNT entrées (index 1..3) ; la manche
  * courante est `routes[currentRouteIndex - 1]`.
  */
+export interface PublicStateOptions {
+  /** Seuil de population de la destination par manche (défaut : minPopulationForSlot). */
+  destFloor?: (routeIndex: number) => number;
+  /** Multiplicateur de score par manche (défaut : routeScoreMultiplier(index, routes.length)). */
+  multiplier?: (routeIndex: number) => number;
+  /** Afficher la distance au but après chaque essai (défaut true). */
+  showDistance?: boolean;
+  /** Périmètre du match, exposé au client pour le centrage de la carte. */
+  scope?: string | null;
+}
+
 export function buildPublicState(
   dateKey: string,
   routes: readonly MatchRouteInput[],
   currentRouteIndex: number,
+  opts: PublicStateOptions = {},
 ): PublicChallengeState {
+  const routeCount = routes.length;
+  const destFloor = opts.destFloor ?? minPopulationForSlot;
+  const multiplier = opts.multiplier ?? ((i: number) => routeScoreMultiplier(i, routeCount));
+  const showDistance = opts.showDistance ?? true;
+  const matchScope = opts.scope ?? null;
   const routeResults: PublicRouteResult[] = routes.map((r) => {
     if (!r.session) {
       return {
@@ -170,8 +224,9 @@ export function buildPublicState(
         origin: null,
         destination: null,
         lastDistanceKm: null,
+        lastBand: null,
         squares: "",
-        destMinPopulation: minPopulationForSlot(r.index),
+        destMinPopulation: destFloor(r.index),
       };
     }
     const finished = r.session.status !== "ACTIVE";
@@ -185,23 +240,32 @@ export function buildPublicState(
       origin: finished && r.route ? toPublicCity(r.route.originCity) : null,
       destination: finished && dest ? toPublicCity(dest) : null,
       lastDistanceKm:
-        finished && lastGuess && dest
+        showDistance && finished && lastGuess && dest
           ? Math.round(
               haversineKm(lastGuess.snappedCity.lat, lastGuess.snappedCity.lng, dest.lat, dest.lng),
             )
           : null,
+      // M6 : sans distance précise, seule la bande « floue » (mot + couleur)
+      // est servie — seuils divisés par deux pour un périmètre France.
+      lastBand:
+        !showDistance && finished && lastGuess && dest
+          ? distanceBandFor(
+              haversineKm(lastGuess.snappedCity.lat, lastGuess.snappedCity.lng, dest.lat, dest.lng),
+              matchScope,
+            )
+          : null,
       squares: r.guesses.map((g) => (g.correct ? "🟩" : "🟥")).join(""),
-      destMinPopulation: minPopulationForSlot(r.index),
+      destMinPopulation: destFloor(r.index),
     };
   });
 
   const totalScore = routeResults
     .filter((r) => r.status !== "PENDING" && r.status !== "ACTIVE")
     .reduce((acc, r) => acc + r.score, 0);
-  const last = routeResults[ROUTE_COUNT - 1];
+  const last = routeResults[routeCount - 1];
   const matchFinished = !!last && last.status !== "PENDING" && last.status !== "ACTIVE";
 
-  const cur = routes[Math.min(Math.max(currentRouteIndex, 1), ROUTE_COUNT) - 1];
+  const cur = routes[Math.min(Math.max(currentRouteIndex, 1), routeCount) - 1];
   if (!cur?.route) {
     throw new GameError("Itinéraire courant indisponible", 503);
   }
@@ -211,24 +275,30 @@ export function buildPublicState(
   const dest = cur.route.destinationCity;
   const failed = cur.guesses.filter((g) => !g.correct).length;
 
-  const publicGuesses: PublicGuess[] = cur.guesses.map((g) => ({
-    attemptNumber: g.attemptNumber,
-    city: toPublicCity(g.snappedCity),
-    distanceKm: Math.round(
-      haversineKm(g.snappedCity.lat, g.snappedCity.lng, dest.lat, dest.lng),
-    ),
-    correct: g.correct,
-  }));
+  const publicGuesses: PublicGuess[] = cur.guesses.map((g) => {
+    // Paramètre de partie (M6) : avec distance → km ; sans distance →
+    // UNIQUEMENT la bande floue (mot + couleur), jamais de kilométrage.
+    const d = haversineKm(g.snappedCity.lat, g.snappedCity.lng, dest.lat, dest.lng);
+    return {
+      attemptNumber: g.attemptNumber,
+      city: toPublicCity(g.snappedCity),
+      distanceKm: showDistance ? Math.round(d) : null,
+      distanceBand: showDistance ? null : distanceBandFor(d, matchScope),
+      correct: g.correct,
+    };
+  });
 
   return {
     date: dateKey,
     routeIndex: cur.route.routeIndex,
-    routeCount: ROUTE_COUNT,
-    routeMultiplier: routeScoreMultiplier(cur.route.routeIndex),
+    routeCount,
+    routeMultiplier: multiplier(cur.route.routeIndex),
     /** Seuil de population de la destination de la manche courante (niveau de difficulté). */
-    destMinPopulation: minPopulationForSlot(cur.route.routeIndex),
+    destMinPopulation: destFloor(cur.route.routeIndex),
     matchFinished,
     totalScore,
+    showDistance,
+    matchScope,
     routeResults,
     origin: toPublicCity(cur.route.originCity),
     totalDurationMin: cur.route.totalDurationMin,
@@ -257,48 +327,168 @@ export function buildPublicState(
   };
 }
 
-/** Charge les entrées des ROUTE_COUNT manches du match (données serveur). */
-async function matchRoutesFor(sessionId: string): Promise<MatchRouteInput[]> {
+/** Une route stockée d'un match à la demande (élément du JSON AdHocMatch.routes). */
+export interface StoredAdHocRoute {
+  routeIndex: number;
+  originCityId: string;
+  destCityId: string;
+  journey: Journey;
+  totalDurationMin: number;
+}
+
+/** Contexte d'un match (quotidien ou à la demande) pour le service de jeu. */
+export interface MatchContext {
+  /** Libellé de date (clé AAAA-MM-JJ, ou « adhoc:<id> »). */
+  dateKey: string;
+  routeCount: number;
+  destFloor: (routeIndex: number) => number;
+  multiplier: (routeIndex: number) => number;
+  /** Itinéraire `routeIndex` (1..routeCount), villes résolues. Null si absent. */
+  routeAt: (routeIndex: number) => Promise<(ChallengeInput & { routeIndex: number }) | null>;
+  /**
+   * Pays des villes éligibles comme destination (filtre carte + snap) :
+   * "FR" pour un périmètre France, null = aucune restriction (quotidien,
+   * Europe). Vient du ScopeFilter du périmètre (scope-filters.ts).
+   */
+  destCountry: string | null;
+  /** Afficher la distance au but après chaque essai (paramètre de partie). */
+  showDistance: boolean;
+  /** Périmètre du match ("europe" | "france" | "tutorial"), null = quotidien. */
+  scope: string | null;
+}
+
+type SessionRef = {
+  id: string;
+  mode: string;
+  adHocMatchId: string | null;
+  currentRouteIndex: number;
+};
+
+/** Contexte du match d'une session : à la demande (AdHocMatch) ou quotidien. */
+export async function matchContextForSession(session: SessionRef): Promise<MatchContext> {
+  if (session.mode === "ON_DEMAND" && session.adHocMatchId) {
+    const match = await db.adHocMatch.findUnique({ where: { id: session.adHocMatchId } });
+    if (!match) throw new GameError("Match à la demande introuvable", 404);
+    const stored = match.routes as unknown as StoredAdHocRoute[];
+    const routeCount = stored.length;
+    const floor = minPopulationForDifficulty(match.difficulty as OnDemandDifficulty);
+    // Filtre de périmètre : pays des villes éligibles (ScopeFilter paramétré).
+    const scopeFilter =
+      match.scope === "europe" || match.scope === "france"
+        ? SCOPE_FILTERS[match.scope]
+        : null;
+    return {
+      dateKey: "adhoc:" + match.id,
+      routeCount,
+      destFloor: () => floor,
+      multiplier: (i) => routeScoreMultiplier(i, routeCount),
+      destCountry: scopeFilter?.destCountry ?? null,
+      showDistance: match.showDistance ?? true,
+      scope: match.scope,
+      routeAt: async (i) => {
+        const r = stored.find((x) => x.routeIndex === i);
+        if (!r) return null;
+        const [origin, dest] = await Promise.all([
+          db.city.findUnique({ where: { id: r.originCityId } }),
+          db.city.findUnique({ where: { id: r.destCityId } }),
+        ]);
+        if (!origin || !dest) return null;
+        return {
+          routeIndex: r.routeIndex,
+          journey: r.journey,
+          totalDurationMin: r.totalDurationMin,
+          originCity: origin,
+          destinationCity: dest,
+          originCityId: r.originCityId,
+          destCityId: r.destCityId,
+        };
+      },
+    };
+  }
+  // Match quotidien (mode DAILY).
   const date = challengeDateFromKey(parisDateKey());
-  const out: MatchRouteInput[] = [];
-  for (let slot = 1; slot <= ROUTE_COUNT; slot++) {
-    // Les 3 itinéraires du jour sont calculés à l'initialisation
-    // (ensureTodayRoutes) : ils sont toujours présents ici.
-    const route = await getRoute(date, slot);
+  return {
+    dateKey: parisDateKey(),
+    routeCount: ROUTE_COUNT,
+    destFloor: minPopulationForSlot,
+    multiplier: (i) => routeScoreMultiplier(i, ROUTE_COUNT),
+    destCountry: null,
+    showDistance: true,
+    scope: null,
+    routeAt: async (i) => {
+      const r = await getRoute(date, i);
+      return r ? toRouteInput(r) : null;
+    },
+  };
+}
+
+/** Propositions d'une manche (lecture DB). */
+async function guessesForRouteSession(routeSessionId: string): Promise<GuessInput[]> {
+  const rows = await db.guess.findMany({
+    where: { routeSessionId },
+    orderBy: { attemptNumber: "asc" },
+  });
+  const cities = await db.city.findMany({
+    where: { id: { in: rows.map((r) => r.snappedCityId) } },
+  });
+  const byId = new Map(cities.map((c) => [c.id, c]));
+  return rows.map((r) => ({
+    attemptNumber: r.attemptNumber,
+    snappedCity: byId.get(r.snappedCityId) as CityCore,
+    correct: r.correct,
+  }));
+}
+
+/** Entrées des manches d'une session + contexte du match (données serveur). */
+async function matchInputsForSession(
+  session: SessionRef,
+): Promise<{ inputs: MatchRouteInput[]; ctx: MatchContext }> {
+  const ctx = await matchContextForSession(session);
+  const inputs: MatchRouteInput[] = [];
+  for (let slot = 1; slot <= ctx.routeCount; slot++) {
+    const route = await ctx.routeAt(slot);
     const rs = await db.routeSession.findUnique({
-      where: { sessionId_routeIndex: { sessionId, routeIndex: slot } },
+      where: { sessionId_routeIndex: { sessionId: session.id, routeIndex: slot } },
     });
-    let guesses: GuessInput[] = [];
-    if (rs) {
-      const rows = await db.guess.findMany({
-        where: { routeSessionId: rs.id },
-        orderBy: { attemptNumber: "asc" },
-      });
-      const cities = await db.city.findMany({
-        where: { id: { in: rows.map((r) => r.snappedCityId) } },
-      });
-      const byId = new Map(cities.map((c) => [c.id, c]));
-      guesses = rows.map((r) => ({
-        attemptNumber: r.attemptNumber,
-        snappedCity: byId.get(r.snappedCityId) as CityCore,
-        correct: r.correct,
-      }));
-    }
-    out.push({
+    inputs.push({
       index: slot,
-      route: route ? toRouteInput(route) : null,
+      route,
       session: rs ? { status: rs.status, attemptCount: rs.attemptCount, score: rs.score } : null,
-      guesses,
+      guesses: rs ? await guessesForRouteSession(rs.id) : [],
     });
   }
-  return out;
+  return { inputs, ctx };
+}
+
+/** État public d'une session, quel que soit le mode de son match. */
+async function stateForSession(session: SessionRef): Promise<PublicChallengeState> {
+  // La session est RELUE en base : après un changement de manche (nextRoute),
+  // l'objet en mémoire est périmé (currentRouteIndex) — relire évite de
+  // renvoyer la manche précédente (bug « impossible de passer au suivant »).
+  const fresh = await db.gameSession.findUnique({ where: { id: session.id } });
+  if (!fresh) throw new GameError("Session introuvable", 404);
+  const { inputs, ctx } = await matchInputsForSession(fresh);
+  const currentRouteIndex = Math.min(Math.max(fresh.currentRouteIndex, 1), ctx.routeCount);
+  return buildPublicState(ctx.dateKey, inputs, currentRouteIndex, {
+    destFloor: ctx.destFloor,
+    multiplier: ctx.multiplier,
+    showDistance: ctx.showDistance,
+    scope: ctx.scope,
+  });
 }
 
 async function stateFor(guestKey: string): Promise<PublicChallengeState> {
   const session = await getOrCreateSession(guestKey);
-  const currentRouteIndex = Math.min(Math.max(session.currentRouteIndex, 1), ROUTE_COUNT);
-  const routes = await matchRoutesFor(session.id);
-  return buildPublicState(parisDateKey(), routes, currentRouteIndex);
+  return stateForSession(session);
+}
+
+/** Session (match) À LA DEMANDE active d'un invité, avec son AdHocMatch. Null si aucune. */
+export async function getActiveAdHocSession(guestKey: string) {
+  return db.gameSession.findFirst({
+    where: { guestKey, mode: "ON_DEMAND", status: "ACTIVE" },
+    orderBy: { startedAt: "desc" },
+    include: { adHocMatch: true },
+  });
 }
 
 /**
@@ -317,21 +507,21 @@ const lastGuessAt = new Map<string, number>();
 const GUEST_MIN_INTERVAL_MS = 900;
 
 /**
- * Traite une proposition (§1.2) sur la manche courante : le client n'envoie
- * QUE lat/lng ; le serveur rattache à la ville la plus proche, vérifie, compte
- * l'essai, débloque l'indice et calcule le score. Retourne le nouvel état.
+ * Traite une proposition (§1.2) sur la manche courante d'une session (quel que
+ * soit le mode du match) : le client n'envoie QUE lat/lng ; le serveur
+ * rattache à la ville la plus proche, vérifie, compte l'essai, débloque
+ * l'indice et calcule le score. Retourne le nouvel état.
  */
-export async function submitGuess(
+async function submitGuessInSession(
   guestKey: string,
+  session: SessionRef,
+  ctx: MatchContext,
   clickLat: number,
   clickLng: number,
 ): Promise<PublicChallengeState> {
-  const date = challengeDateFromKey(parisDateKey());
-
-  const session = await getOrCreateSession(guestKey);
-  const routeIndex = Math.min(Math.max(session.currentRouteIndex, 1), ROUTE_COUNT);
-  const route = await getRoute(date, routeIndex);
-  if (!route) throw new GameError("Aucun itinéraire pour aujourd'hui", 404);
+  const routeIndex = Math.min(Math.max(session.currentRouteIndex, 1), ctx.routeCount);
+  const route = await ctx.routeAt(routeIndex);
+  if (!route) throw new GameError("Aucun itinéraire pour cette manche", 404);
 
   const routeSession = await getOrCreateRouteSession(session.id, routeIndex);
   if (routeSession.status !== "ACTIVE") {
@@ -346,8 +536,9 @@ export async function submitGuess(
   lastGuessAt.set(guestKey, now);
 
   // Snap restreint aux villes « possibles » de la manche courante (population
-  // ≥ seuil de la destination de l'itinéraire) : seules elles sont cliquables.
-  const snapper = await getSnapperForFloor(minPopulationForSlot(routeIndex));
+  // ≥ seuil de la destination de l'itinéraire, et pays du périmètre quand le
+  // match est à la demande, ex. France) : seules elles sont cliquables.
+  const snapper = await getSnapperForFloor(ctx.destFloor(routeIndex), ctx.destCountry);
   const { city } = snapper(clickLat, clickLng);
 
   const attemptNumber = routeSession.attemptCount + 1;
@@ -368,8 +559,8 @@ export async function submitGuess(
   let finishedAt: Date | null = routeSession.finishedAt;
   if (correct) {
     status = "WON";
-    // Score standard × multiplicateur de l'itinéraire (×1 / ×1,5 / ×2).
-    score = applyRouteMultiplier(standardScore(attemptNumber), routeIndex);
+    // Score standard × multiplicateur de l'itinéraire (échelonné sur les manches).
+    score = applyRouteMultiplier(standardScore(attemptNumber), routeIndex, ctx.routeCount);
     finishedAt = new Date();
   } else if (attemptNumber >= MAX_ATTEMPTS) {
     status = "LOST";
@@ -381,6 +572,7 @@ export async function submitGuess(
         haversineKm(city.lat, city.lng, route.destinationCity.lat, route.destinationCity.lng),
       ),
       routeIndex,
+      ctx.routeCount,
     );
     finishedAt = new Date();
   }
@@ -399,29 +591,53 @@ export async function submitGuess(
     const totalScore = all
       .filter((r) => r.status !== "ACTIVE")
       .reduce((acc, r) => acc + r.score, 0);
-    const matchDone = routeIndex >= ROUTE_COUNT;
+    const matchDone = routeIndex >= ctx.routeCount;
     await db.gameSession.update({
       where: { id: session.id },
       data: {
         totalScore,
         status: matchDone ? "DONE" : "ACTIVE",
-        finishedAt: matchDone ? finishedAt : session.finishedAt,
+        finishedAt: matchDone ? finishedAt : null,
       },
     });
   }
 
-  return stateFor(guestKey);
+  return stateForSession(session);
+}
+
+/** Proposition sur le match QUOTIDIEN du jour (§1.2). */
+export async function submitGuess(
+  guestKey: string,
+  clickLat: number,
+  clickLng: number,
+): Promise<PublicChallengeState> {
+  const session = await getOrCreateSession(guestKey);
+  const ctx = await matchContextForSession(session);
+  return submitGuessInSession(guestKey, session, ctx, clickLat, clickLng);
+}
+
+/** Proposition sur le match À LA DEMANDE actif (M6). */
+export async function submitAdHocGuess(
+  guestKey: string,
+  clickLat: number,
+  clickLng: number,
+): Promise<PublicChallengeState> {
+  const session = await getActiveAdHocSession(guestKey);
+  if (!session) throw new GameError("Aucun match à la demande en cours", 404);
+  const ctx = await matchContextForSession(session);
+  return submitGuessInSession(guestKey, session, ctx, clickLat, clickLng);
 }
 
 /**
- * Passe à l'itinéraire suivant du match (bouton « Itinéraire suivant » de
- * l'écran de résultat d'une manche). La manche courante doit être terminée ;
- * l'itinéraire suivant existe déjà (les 3 ont été calculés à l'initialisation).
+ * Passe à l'itinéraire suivant du match d'une session (bouton « Itinéraire
+ * suivant »). La manche courante doit être terminée ; l'itinéraire suivant
+ * existe déjà (tous les itinéraires du match ont été calculés à la création).
  */
-export async function nextRoute(guestKey: string): Promise<PublicChallengeState> {
-  const date = challengeDateFromKey(parisDateKey());
-  const session = await getOrCreateSession(guestKey);
-  const routeIndex = Math.min(Math.max(session.currentRouteIndex, 1), ROUTE_COUNT);
+async function nextRouteInSession(
+  session: SessionRef,
+  ctx: MatchContext,
+): Promise<PublicChallengeState> {
+  const routeIndex = Math.min(Math.max(session.currentRouteIndex, 1), ctx.routeCount);
 
   const current = await db.routeSession.findUnique({
     where: { sessionId_routeIndex: { sessionId: session.id, routeIndex } },
@@ -429,20 +645,41 @@ export async function nextRoute(guestKey: string): Promise<PublicChallengeState>
   if (!current || current.status === "ACTIVE") {
     throw new GameError("La manche en cours n'est pas terminée", 409);
   }
-  if (routeIndex >= ROUTE_COUNT) {
-    throw new GameError("Match terminé : les 3 itinéraires sont joués", 409);
+  if (routeIndex >= ctx.routeCount) {
+    throw new GameError("Match terminé : tous les itinéraires sont joués", 409);
   }
 
   const next = routeIndex + 1;
-  // Les 3 itinéraires existent déjà (calculés à l'initialisation).
-  const route = await getRoute(date, next);
+  const route = await ctx.routeAt(next);
   if (!route) throw new GameError("Itinéraire suivant indisponible", 503);
   await db.gameSession.update({
     where: { id: session.id },
     data: { currentRouteIndex: next },
   });
   await getOrCreateRouteSession(session.id, next);
-  return stateFor(guestKey);
+  return stateForSession(session);
+}
+
+/** Passe à l'itinéraire suivant du match QUOTIDIEN du jour. */
+export async function nextRoute(guestKey: string): Promise<PublicChallengeState> {
+  const session = await getOrCreateSession(guestKey);
+  const ctx = await matchContextForSession(session);
+  return nextRouteInSession(session, ctx);
+}
+
+/** Passe à l'itinéraire suivant du match À LA DEMANDE actif (M6). */
+export async function nextAdHocRoute(guestKey: string): Promise<PublicChallengeState> {
+  const session = await getActiveAdHocSession(guestKey);
+  if (!session) throw new GameError("Aucun match à la demande en cours", 404);
+  const ctx = await matchContextForSession(session);
+  return nextRouteInSession(session, ctx);
+}
+
+/** État public du match À LA DEMANDE actif (M6). */
+export async function getAdHocPublicState(guestKey: string): Promise<PublicChallengeState> {
+  const session = await getActiveAdHocSession(guestKey);
+  if (!session) throw new GameError("Aucun match à la demande en cours", 404);
+  return stateForSession(session);
 }
 
 /** Nouvelle partie : supprime le match du jour (manches et propositions). */
@@ -462,5 +699,7 @@ export async function resetTodaysSession(guestKey: string): Promise<void> {
     });
   }
   await db.routeSession.deleteMany({ where: { sessionId: session.id } });
-  await db.gameSession.delete({ where: { id: session.id } });
+  // deleteMany (idempotent) : un delete() lèverait P2025 « No record was found
+  // for a delete. » si la session a déjà été supprimée par une requête concurrente.
+  await db.gameSession.deleteMany({ where: { id: session.id } });
 }

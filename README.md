@@ -1,6 +1,6 @@
 # 🚆 Itinaris
 
-Jeu quotidien multi-joueurs : chaque jour, **trois itinéraires** en transports en commun (train, avion, transports publics — jamais de voiture) entre une ville française dotée d'une gare et une ville européenne. Le joueur ne voit que la **ville de départ** et la **durée totale du trajet** ; il localise la destination sur une carte en **6 essais maximum**, avec des indices progressifs. Les trois itinéraires se jouent **l'un après l'autre** et le **score final est le total des trois manches** :
+Jeu multi-joueurs de devinette d'itinéraires en transports en commun (train, avion, transports publics — jamais de voiture) entre une ville française dotée d'une gare et une ville européenne. Le joueur ne voit que la **ville de départ** et la **durée totale du trajet** ; il localise la destination sur une carte en **6 essais maximum**, avec des indices progressifs :
 
 | Essai manqué | Indice débloqué |
 | --- | --- |
@@ -10,13 +10,37 @@ Jeu quotidien multi-joueurs : chaque jour, **trois itinéraires** en transports 
 | après le 4ᵉ | **D** — une destination intermédiaire (jamais la dernière ni l'avant-dernière étape) |
 | après le 5ᵉ | **E** — le **pays de la destination secrète** ; il ne reste alors plus qu'**un seul essai** (le 6ᵉ, total inchangé) |
 
-**Difficulté échelonnée** sur les trois itinéraires, sur la **destination uniquement** (le départ peut être n'importe quelle ville du corpus à chaque itinéraire) : la ville d'arrivée est tirée parmi les **villes majeures (≥ 50 000 hab.)** pour le 1ᵉʳ, les villes **≥ 20 000 hab.** pour le 2ᵉ, **toutes les villes du corpus** pour le 3ᵉ. Le niveau s'affiche sur chaque itinéraire (« 🎯 villes ≥ 50 000 hab. ») et **seules les villes possibles sont affichées et cliquables sur la carte** pendant la manche (filtre serveur, côté affichage `/api/cities` et côté snap `/api/guess` + `/api/snap`). Le score de chaque manche est **multiplié : ×1 (1ᵉʳ), ×1,5 (2ᵉ), ×2 (3ᵉ)** — le plus difficile rapporte le plus.
-
 Score : 1000 / 850 / 700 / 550 / 400 / 250 points selon le numéro d'essai réussi (× multiplicateur de l'itinéraire). La **distance à la destination s'affiche après chaque clic**. En cas d'échec au 6ᵉ essai : **score de proximité dégressif** — la **dernière** réponse rapporte 250 × (1 − d/300), où d est sa distance au but (multiplicateur inversement proportionnel à la distance, plafonné à 250 = victoire au 6ᵉ essai), **0 si d dépasse 300 km**.
 
-**Une seule partie par jour** en production (pas de bouton « rejouer » à l'écran final — en dev, si). L'écran final propose un **partage du résultat** (WhatsApp, X, feuille de partage système…) : le texte partagé ne contient que la date, les carrés 🟥/🟩 et les points — **jamais les itinéraires**, pour ne pas spoiler.
+## Modes de jeu
 
-📖 **La spécification complète fait foi : [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md)** (règles, modèle de données, sources, anti-triche, jalons M0–M5).
+Trois modes, un **moteur commun** (6 essais, indices A→E, score et score de proximité ci-dessus ; la destination et le tracé de l'itinéraire ne sont révélés qu'en fin de manche) :
+
+| Mode | Déclenchement | Manches | Difficulté | Partie unique |
+| --- | --- | --- | --- | --- |
+| **Quotidien** | défi du jour, généré à 05:00 par le cron | **3 itinéraires** joués l'un après l'autre, score final = total des 3 manches | échelonnée par itinéraire (détail ci-dessous) | **oui** — 1 partie/jour en production + classement du jour |
+| **À la demande** | bouton « Configurer une partie » sur l'accueil (`/a-la-demande`) | **3 à 5 itinéraires** (au choix) | **modulable** : périmètre (Europe / France & train) + 3 niveaux selon la taille des villes autorisées + nombre de tours | non — rejouable à volonté |
+
+Un **tutoriel** complète l'accueil : une partie de démonstration sur un itinéraire figé (1 tour, rejouable) lancée via `/jouer?tutoriel=1` — c'est lui qui explique comment jouer (au démarrage d'une partie, seules la ville de départ et la durée du trajet sont affichées). Des **panneaux tutoriel** guident la partie, un à la fois en bas à gauche : au démarrage (principe du jeu + où voir la ville de départ, la durée du trajet et les 6 essais), après la 1ʳᵉ tentative (à quoi correspond la distance affichée — ou la bande colorée si l'option « sans distance » est active), et à chaque indice A→E débloqué (où le lire dans le panneau « Indices » et ce qu'il signifie). Chaque panneau validé (« Compris ») est mémorisé en sessionStorage pour le match courant. Logique pure : `src/lib/tutorial.ts` (`tutorialPanelsFor`) ; rendu : `src/components/game/TutorialPanels.tsx`. Le bouton **« 🏠 Accueil »** n'apparaît qu'à la **fin de la partie** (écran de résultat final), pas après chaque itinéraire.
+
+### Mode quotidien (référence)
+
+Chaque jour, **trois itinéraires** entre une ville française dotée d'une gare et une ville européenne. **Difficulté échelonnée** sur les trois itinéraires, sur la **destination uniquement** (le départ peut être n'importe quelle ville du corpus à chaque itinéraire) : la ville d'arrivée est tirée parmi les **villes majeures (≥ 50 000 hab.)** pour le 1ᵉʳ, les villes **≥ 20 000 hab.** pour le 2ᵉ, **toutes les villes du corpus** pour le 3ᵉ. Le niveau s'affiche sur chaque itinéraire (« 🎯 villes ≥ 50 000 hab. ») et **seules les villes possibles sont affichées et cliquables sur la carte** pendant la manche (filtre serveur, côté affichage `/api/cities` et côté snap `/api/guess` + `/api/snap`). Le score de chaque manche est **multiplié : ×1 (1ᵉʳ), ×1,5 (2ᵉ), ×2 (3ᵉ)** — le plus difficile rapporte le plus.
+
+**Une seule partie quotidienne par jour** en production (pas de bouton « rejouer » à l'écran final — en dev, si). L'écran final propose un **partage du résultat** (WhatsApp, X, feuille de partage système…) : le texte partagé ne contient que la date, les carrés 🟥/🟩 et les points — **jamais les itinéraires**, pour ne pas spoiler.
+
+### Partie à la demande
+
+Depuis l'accueil, « Configurer une partie » ouvre **`/a-la-demande`**, où le joueur choisit :
+
+- le **périmètre** : **Europe** (train + avion, comme le quotidien) ou **France & train** (départ et arrivée en France, **100 % train**, aucun avion) — quand le périmètre restreint un pays, **seules les villes de ce pays sont affichées et cliquables sur la carte** (`/api/cities` et le snap filtrent par pays, côté serveur) et la carte démarre **centrée sur la France** ;
+- la **difficulté** : 3 niveaux selon la taille des villes autorisées comme destination — **facile** ≥ 50 000 hab., **normal** ≥ 20 000 hab., **difficile** = toutes les villes du corpus (mêmes seuils que le quotidien) ;
+- le **nombre de tours** : **entre 3 et 5** ;
+- l'**affichage de la distance au but** après chaque essai : **oui / non**. En « non » (`distance=0`), aucun kilométrage n'est jamais servi : chaque essai ne renvoie qu'un **mot coloré** selon la distance au but — *ultra lointain* (noir, ≥ 2000 km), *très lointain* (rouge sombre, ≥ 1000 km), *lointain* (rouge clair, ≥ 500 km), *distance moyenne* (orange, ≥ 200 km), *proche* (vert, ≥ 100 km), *très proche* (bleu, < 100 km) ; pour un périmètre **France, ces seuils sont divisés par deux** (`src/lib/format/distance-band.ts`).
+
+« Lancer la partie » transmet ces réglages à l'écran de jeu (`/jouer?scope=…&difficulty=…&rounds=…&distance=…`), qui génère **à la volée** le match correspondant (seed aléatoire ; itinéraires calculés par le même planner, vérifiés comme le quotidien, puis **stockés en base** — rejouable, sans régénération). Multiplicateurs échelonnés de ×1 à ×2 sur les N manches (proposition : linéaires, ex. 5 manches → ×1 / ×1,25 / ×1,5 / ×1,75 / ×2). Le niveau s'affiche sur chaque itinéraire et seules les villes possibles sont affichées/cliquables (même filtre serveur que le quotidien). Rejouable sans limite (hors rate limiting), **pas de classement** — score purement personnel.
+
+📖 **La spécification complète fait foi : [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md)** (règles, modes de jeu, modèle de données, sources, anti-triche, jalons M0–M6).
 
 ## Stack
 
@@ -36,6 +60,8 @@ Score : 1000 / 850 / 700 / 550 / 400 / 250 points selon le numéro d'essai réus
 - ✅ **M3+ — Design de la carte** : **deux fonds retenus, mode jour/nuit** — bouton ☀️/🌙 en haut de l'écran de jeu : A « Nuit étoilée » (nuit) et D « Jour papier » (jour), choix persisté en localStorage (défaut = préférence système `prefers-color-scheme`), palettes de jeu adaptées clair/sombre (`src/components/map/map-themes.ts`) ; **clusters d'agglomérations (règle des 15 km)** : chaque ville est rattachée à la ville la plus peuplée dans un rayon de 15 km — **seule la référence du cluster est affichée et cliquable** (snap serveur et `/api/cities` filtrent via `src/lib/geo/clusters.ts` ; le tirage du défi ne choisit que des références) ; **étiquettes des villes intermédiaires plus tôt** (paliers zoom/population abaissés) ; **tracé final très marqué** (halo large + cœur épais de couleur vive : rose `#FF2D55` en nuit, rouge `#D50000` en jour) ; **confirmation avant validation d'un clic** (popup « Proposer X ? » + Valider/Annuler, snap public via `GET /api/snap`) ; écran de résultat dans le **panneau latéral** (la carte et le tracé restent visibles). Le tracé ferroviaire suit les voies réelles via **Overpass, et en repli via la géométrie réelle du leg rejouée auprès du routeur MOTIS** (`legGeometry`, `npm run check:leg-geometry`) quand Overpass est indisponible ; si les deux sont indisponibles, le repli est une **courbe de Bézier douce** (`smoothArc`, bombée vers le nord) et non plus une ligne droite anguleuse. **Aéroports : uniquement les internationaux MAJEURS** (`isMajorAirport` : large_airport ou hub ≥ 150 000 hab. — `planner.ts` utilise `majorAirportFor`, plus de petit aérodrome régional dans un trajet)
 - ⬜ **M4 — Comptes et scores**
 - ⬜ **M5 — Finition et déploiement**
+- ✅ **M6 — Écran principal + configuration à la demande** : `/` est la page par défaut — panneau **quotidien** mis en avant (« Jouer la partie du jour » tant qu'elle n'est pas jouée, **score affiché une fois terminée**, via `GET /api/home` en lecture seule : aucune session créée ni itinéraire généré depuis l'accueil), panneau **à la demande** → `/a-la-demande` (périmètre Europe / France & train, difficulté 3 niveaux, tours 3 à 5, transmis à `/jouer` en query string), et panneau **tutoriel** → `/jouer?tutoriel=1`. Écrans de fin : bouton « 🏠 Accueil ». L'écran d'intro des règles est retiré du début de partie (départ + durée seuls). Implémenté : `HomeScreen`, `OnDemandConfig`, `api/home`, `server/home.ts`, `lib/on-demand.ts` + tests.
+- ✅ **M6b — Génération des parties à la demande** : `POST /api/match` (`scope` / `difficulty` / `rounds` / `showDistance`, ou `{tutorial:true}`) génère à la volée le match (seed aléatoire, itinéraires calculés par le même planner et vérifiés comme le quotidien, stockés dans `AdHocMatch.routes`), servi ensuite par `GET /api/match`, `POST /api/match/guess`, `POST /api/match/next` et `/api/route-geometry?match=adhoc`. Le **périmètre filtre les villes via `SCOPE_FILTERS`** (`server/scope-filters.ts`) : un filtre = prédicats départ/destination + tirage avion + bornes de distance + **pays éligible (`destCountry`)** — ajouter un périmètre = ajouter une entrée. France & train = 100 % rail entre villes françaises avec gare, carte filtrée aux villes FR et centrée sur la France. Multiplicateurs échelonnés de ×1 à ×2 sur les N manches (`routeScoreMultiplier(i, N)`). Paramètre **distance au but oui/non** (`showDistance` stocké, `distanceKm` null si masqué). Un seul match actif par invité (même config = reprendre, `fresh=true` = nouveau), max 10 créations/jour. Le mode **quotidien reste limité à une partie par jour**. Vérifié de bout en bout : `npm run check:adhoc` (création → essais → `nextRoute` → fin ; le bug « impossible de passer au suivant » était une session périmée en mémoire, corrigé en relisant la session en base).
 
 ## Démarrage rapide (local)
 
@@ -195,7 +221,9 @@ l'init, et `data/logs/unrealistic-itineraries.jsonl` — les signalements «
 itinéraire non réaliste » — persistent sur le serveur).
 
 **Mises à jour** : `git pull && docker compose up -d --build` (rebuild de
-l'image + redémarrage ; la base et les données sont conservées).
+l'image + redémarrage ; la base et les données sont conservées). En local
+après un pull : `npx prisma db push && npx prisma generate` (nouveaux champs,
+ex. `AdHocMatch.showDistance`), puis redémarrer `npm run dev`.
 
 > Alternative Vercel (sans serveur à gérer) : importer le dépôt GitHub sur
 > vercel.com, définir les mêmes variables d'environnement (voir
@@ -223,6 +251,7 @@ Le cluster de test autour de Reims documente la découverte M1 §11.5 : des comm
 | `data:import` | importe les villes dans PostgreSQL |
 | `challenge:generate` | génère les **3 itinéraires** du jour en CLI (même code que le cron M2) |
 | `check:match` | vérifie de bout en bout le match en 3 itinéraires (génération, manches, `nextRoute`, anti-fuite, score final) |
+| `check:adhoc` | vérifie de bout en bout un match à la demande (création, essais, `nextRoute`, distance masquée, score final) |
 | `check:itinerary` | vérifie un itinéraire réel entre deux villes (ex. `npm run check:itinerary -- Rennes "Mantes-la-Jolie"`) |
 | `db:push` / `db:migrate` / `db:generate` / `db:studio` | Prisma |
 | `dev` / `build` / `start` | Next.js |

@@ -37,11 +37,19 @@ export interface GameMapProps {
   /**
    * Manche en cours (1..3) : au changement, la constellation de villes est
    * rechargée — seules les villes « possibles » de la manche (population ≥
-   * seuil de sa destination) sont affichées/cliquables (filtre serveur).
+   * seuil de sa destination, et pays du périmètre) sont affichées/cliquables
+   * (filtre serveur).
    */
   routeIndex: number;
   /** Fond de carte choisi (design) : thème appliqué par surcouche. */
   mapTheme: MapThemeId;
+  /**
+   * Périmètre du match (M6) : "france" → la carte est centrée sur la France
+   * dès le départ (seules les villes françaises sont servies par /api/cities).
+   */
+  scope?: string | null;
+  /** M6 : false → aucune distance au but affichée sur les épingles. */
+  showDistance?: boolean;
 }
 
 /* ---------- Villes visibles (couche constellation) ---------- */
@@ -199,6 +207,12 @@ export default function GameMap(props: GameMapProps) {
   const lastResetKeyRef = useRef(0);
   const themeRef = useRef<MapThemeId>(props.mapTheme);
   themeRef.current = props.mapTheme;
+  // Périmètre connu dès le premier rendu (GameMap monté après chargement de
+  // l'état) : lu via une ref pour l'initialisation unique de la carte.
+  const scopeRef = useRef<string | null | undefined>(props.scope);
+  scopeRef.current = props.scope;
+  const showDistanceRef = useRef<boolean | undefined>(props.showDistance);
+  showDistanceRef.current = props.showDistance;
   const confirmPopupRef = useRef<maplibregl.Popup | null>(null);
   const snapReqRef = useRef(0);
 
@@ -264,20 +278,22 @@ export default function GameMap(props: GameMapProps) {
         const res = await fetch(`/api/snap?lat=${lat.toFixed(5)}&lng=${lng.toFixed(5)}`);
         if (!res.ok) return;
         const json = (await res.json()) as {
-          snap?: { name: string; country: string; distanceKm: number };
+          snap?: { name: string; country: string; distanceKm: number | null };
         };
         if (reqId !== snapReqRef.current || !json.snap) return; // popup remplacée entre-temps
         const sub = el.querySelector(".dm-confirm-sub");
         const title = el.querySelector(".dm-confirm-title");
+        // M6 : partie sans distance (distance=0) → on n'affiche AUCUNE
+        // distance, même celle du clic au centre de la ville visée.
+        const showDist = showDistanceRef.current !== false && json.snap.distanceKm !== null;
         if (sub) {
           sub.innerHTML =
             "Ville visée : <strong>" +
             escapeHtml(json.snap.name) +
             "</strong> (" +
             escapeHtml(json.snap.country) +
-            ") · clic à " +
-            json.snap.distanceKm.toFixed(1) +
-            " km du centre";
+            ")" +
+            (showDist ? " · clic à " + json.snap.distanceKm!.toFixed(1) + " km du centre" : "");
         }
         if (title) title.innerHTML = "Proposer <strong>" + escapeHtml(json.snap.name) + "</strong> ?";
       } catch {
@@ -318,11 +334,14 @@ export default function GameMap(props: GameMapProps) {
     const container = containerRef.current;
     if (!container || mapRef.current) return;
 
+    // M6 : périmètre France → la carte démarre centrée sur la France ;
+    // sinon vue Europe classique.
+    const france = scopeRef.current === "france";
     const map = new maplibregl.Map({
       container,
       style: STYLE_URL,
-      center: [9.5, 49.5], // Europe
-      zoom: 3.4,
+      center: france ? [2.5, 46.7] : [9.5, 49.5], // France ou Europe
+      zoom: france ? 5 : 3.4,
       minZoom: 3,
       maxZoom: 16, // jusqu'au niveau ville / banlieue
     });
@@ -459,7 +478,14 @@ export default function GameMap(props: GameMapProps) {
     }
     guessMarkersRef.current = props.guesses.map((g, i) =>
       new maplibregl.Marker({
-        element: createGuessMarker(i + 1, g.correct, g.distanceKm),
+        element: createGuessMarker(
+          i + 1,
+          g.correct,
+          // M6 : avec distance → « à X km » ; sans distance → la bande (mot
+          // coloré) passée telle quelle, jamais de kilométrage.
+          showDistanceRef.current === false ? undefined : (g.distanceKm ?? undefined),
+          g.distanceBand,
+        ),
       })
         .setLngLat([g.city.lng, g.city.lat])
         .addTo(map),
