@@ -17,7 +17,7 @@ export default function AttemptHistory({
       <h2>Propositions ({guesses.length}/6)</h2>
       {guesses.length === 0 ? (
         <p className="dm-hint-body">
-          Cliquez une ville sur la carte pour proposer votre première réponse.
+          Choisis une ville sur la carte pour proposer ta première réponse.
         </p>
       ) : (
         <div>

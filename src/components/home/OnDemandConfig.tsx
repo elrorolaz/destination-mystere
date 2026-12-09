@@ -29,8 +29,8 @@ import {
 
 /** Options Oui/Non pour l'affichage de la distance au but. */
 const SHOW_DISTANCE_OPTIONS = [
-  { value: true, label: "Oui", desc: "Après chaque essai, la distance au but est affichée." },
-  { value: false, label: "Non", desc: "Aucune distance affichée — le clic seul compte." },
+  { value: true, label: "Oui", desc: "Voir la distance de chaque tentative à la destination." },
+  { value: false, label: "Non", desc: "Pas de distance précise, seule une indication vague." },
 ] as const;
 
 export default function OnDemandConfig() {
@@ -67,11 +67,10 @@ export default function OnDemandConfig() {
       <main className="dm-home">
         <p className="dm-eyebrow">Mode à la demande</p>
         <h1 className="dm-title">
-          Configurez <span>votre partie</span>
+          Configuration de la <span>partie</span>
         </h1>
         <p className="dm-lede">
-          Trois réglages, puis la partie est générée rien que pour vous —
-          rejouable à volonté.
+          Choisis les paramètres de la partie.
         </p>
 
         <div className="dm-config">
@@ -96,7 +95,7 @@ export default function OnDemandConfig() {
 
           {/* ---------- Difficulté ---------- */}
           <fieldset className="dm-choice-group">
-            <legend>Difficulté — taille des villes autorisées comme destination</legend>
+            <legend>Difficulté</legend>
             <div className="dm-choices">
               {DIFFICULTY_OPTIONS.map((opt) => (
                 <button
@@ -105,6 +104,24 @@ export default function OnDemandConfig() {
                   className={"dm-choice" + (difficulty === opt.value ? " selected" : "")}
                   aria-pressed={difficulty === opt.value}
                   onClick={() => setDifficulty(opt.value)}
+                >
+                  <strong>{opt.label}</strong>
+                  <span className="dm-choice-desc">{opt.desc}</span>
+                </button>
+              ))}
+            </div>
+          </fieldset>
+          {/* ---------- Affichage de la distance au but ---------- */}
+          <fieldset className="dm-choice-group">
+            <legend>Afficher la distance au but après chaque essai ?</legend>
+            <div className="dm-choices">
+              {SHOW_DISTANCE_OPTIONS.map((opt) => (
+                <button
+                  key={String(opt.value)}
+                  type="button"
+                  className={"dm-choice" + (showDistance === opt.value ? " selected" : "")}
+                  aria-pressed={showDistance === opt.value}
+                  onClick={() => setShowDistance(opt.value)}
                 >
                   <strong>{opt.label}</strong>
                   <span className="dm-choice-desc">{opt.desc}</span>
@@ -135,24 +152,6 @@ export default function OnDemandConfig() {
             </div>
           </fieldset>
 
-          {/* ---------- Affichage de la distance au but ---------- */}
-          <fieldset className="dm-choice-group">
-            <legend>Afficher la distance au but après chaque essai ?</legend>
-            <div className="dm-choices">
-              {SHOW_DISTANCE_OPTIONS.map((opt) => (
-                <button
-                  key={String(opt.value)}
-                  type="button"
-                  className={"dm-choice" + (showDistance === opt.value ? " selected" : "")}
-                  aria-pressed={showDistance === opt.value}
-                  onClick={() => setShowDistance(opt.value)}
-                >
-                  <strong>{opt.label}</strong>
-                  <span className="dm-choice-desc">{opt.desc}</span>
-                </button>
-              ))}
-            </div>
-          </fieldset>
 
           <div className="dm-config-actions">
             <button type="button" className="dm-btn dm-btn-primary" onClick={launch}>

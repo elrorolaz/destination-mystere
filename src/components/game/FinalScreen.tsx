@@ -149,8 +149,7 @@ export default function FinalScreen({
         </p>
 
         <p className="dm-end-tip">
-          🗺️ Cliquez sur la carte (ou ✕) pour voir les 3 itinéraires tracés —
-          chacun a sa couleur et son numéro (1, 2, 3).
+          🗺️ Clique sur la carte (ou ✕) pour voir les 3 itinéraires tracés.
         </p>
 
         {/* Partage du résultat — le texte partagé ne révèle aucun itinéraire
@@ -189,8 +188,7 @@ export default function FinalScreen({
             </button>
           </div>
           <p className="dm-share-note">
-            Le texte partagé ne contient que vos carrés et vos points — jamais
-            les itinéraires du jour.
+            Le texte partagé ne contient que tes essais et tes points.
           </p>
         </section>
 

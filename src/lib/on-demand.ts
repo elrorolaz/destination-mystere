@@ -71,12 +71,12 @@ export const SCOPE_OPTIONS: readonly {
   {
     value: "europe",
     label: "Europe",
-    desc: "Départ en France, destination en Europe — train et avion possibles.",
+    desc: "Départ en France, destination en Europe, train et avion possibles.",
   },
   {
     value: "france",
-    label: "France & train",
-    desc: "Départ et arrivée en France, 100 % train — aucun avion.",
+    label: "France",
+    desc: "Départ et arrivée en France, 100 % train",
   },
 ];
 
@@ -90,7 +90,7 @@ export const DIFFICULTY_OPTIONS: readonly {
 }[] = [
   { value: "easy", label: "Facile", minPopulation: 50000, desc: "Destinations ≥ 50 000 hab." },
   { value: "normal", label: "Normal", minPopulation: 20000, desc: "Destinations ≥ 20 000 hab." },
-  { value: "hard", label: "Difficile", minPopulation: 0, desc: "Toutes les villes du corpus." },
+  { value: "hard", label: "Difficile", minPopulation: 0, desc: "Destinations ≥ 5 000 hab." },
 ];
 
 /** Sérialise la config en query string pour /jouer (?scope=…&difficulty=…&rounds=…&distance=…). */

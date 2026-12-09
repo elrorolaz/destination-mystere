@@ -22,7 +22,7 @@ export default function IntroModal({
       className="dm-modal-backdrop"
       onClick={onClose}
       role="presentation"
-      aria-label="Fond : cliquez pour passer au jeu"
+      aria-label="Fond : clique pour passer au jeu"
     >
       <div
         className="dm-modal dm-intro"
@@ -53,8 +53,8 @@ export default function IntroModal({
         </p>
         <ul className="dm-intro-rules">
           <li>
-            🖱️ <strong>Cliquez sur la carte</strong> pour proposer une
-            destination — 6 essais maximum.
+            🖱️ <strong>Clique sur la carte</strong> pour proposer une
+            destination, 6 essais maximum.
           </li>
           <li>
             📏 Après chaque essai, l&apos;épingle indique la{" "}
@@ -62,8 +62,7 @@ export default function IntroModal({
           </li>
           <li>
             🔓 Chaque essai manqué débloque un <strong>indice</strong> (A → E :
-            modes, durées, lignes, étape intermédiaire, pays de la destination
-            après le 5ᵉ essai — il ne reste alors qu&apos;un seul essai).
+            modes, durées, lignes, étape intermédiaire, pays de la destination).
           </li>
           <li>
             🏆 Jusqu&apos;à <strong>1000 points</strong> au 1ᵉʳ essai (score ×1,5 sur le
@@ -71,14 +70,14 @@ export default function IntroModal({
             essais sont épuisés.
           </li>
           <li>
-            🧭 La journée se joue en <strong>{state.routeCount} itinéraires</strong> :
+            🧭 La partie se joue en <strong>{state.routeCount} itinéraires</strong> :
             le score final est le total des trois.
           </li>
         </ul>
         <button type="button" className="dm-btn dm-btn-primary" onClick={onClose}>
           C&apos;est parti !
         </button>
-        <p className="dm-modal-hint">Cliquez en dehors de cette fenêtre pour jouer.</p>
+        <p className="dm-modal-hint">Clique en dehors de cette fenêtre pour jouer.</p>
       </div>
     </div>
   );

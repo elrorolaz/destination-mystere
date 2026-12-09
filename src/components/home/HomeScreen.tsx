@@ -67,12 +67,10 @@ export default function HomeScreen() {
       <main className="dm-home">
         <p className="dm-eyebrow">Devinez la destination</p>
         <h1 className="dm-title">
-          L&apos;itinéraire <span>mystère</span> du jour vous attend
+          Une ville de départ, une durée de trajet : devinez l&apos;itinéraire <span>mystère</span>
         </h1>
         <p className="dm-lede">
-          Ville de départ et durée totale seulement : localisez la destination
-          sur la carte en 6 essais, avec des indices progressifs. Train, avion,
-          transports publics — jamais de voiture.
+          Sauras-tu retrouver la destination secrète ?
         </p>
 
         {error ? (
@@ -82,17 +80,30 @@ export default function HomeScreen() {
         ) : null}
 
         <div className="dm-modes">
+          {/* ---------- Partie à la demande ---------- */}
+          <section className="dm-mode-card" aria-labelledby="dm-ondemand-title">
+            <p className="dm-mode-tag">Partie unique</p>
+            {/* <h2 id="dm-ondemand-title">Partie à la demande</h2> */}
+            <p className="dm-mode-desc">
+              Configure ta partie et lance-toi !
+            </p>
+            <Link className="dm-btn dm-mode-cta" href="/a-la-demande">
+              Lancer une partie →
+            </Link>
+          </section>
+
           {/* ---------- Partie quotidienne (mise en avant) ---------- */}
           <section className="dm-mode-card dm-mode-primary" aria-labelledby="dm-daily-title">
-            <p className="dm-mode-tag">Chaque jour · 3 itinéraires</p>
-            <h2 id="dm-daily-title">Partie quotidienne</h2>
+            <p className="dm-mode-tag">Jeu quotidien</p>
+            <h2 id="dm-daily-title">
+              {summary ? `Partie du ${summary.date}` : "Partie du jour"}
+            </h2>
             {!summary ? (
               <p className="dm-mode-desc">Chargement de l&apos;état du jour…</p>
             ) : !summary.played ? (
               <>
                 <p className="dm-mode-desc">
-                  Le défi du {summary.date} n&apos;a pas encore été joué :
-                  3 itinéraires à deviner, de difficulté croissante.
+                  3 itinéraires en France & Europe, 6 essais par itinéraire, compare-toi à tes amis !
                 </p>
                 <Link className="dm-btn dm-btn-primary dm-mode-cta" href="/jouer">
                   ▶ Jouer la partie du jour
@@ -111,7 +122,7 @@ export default function HomeScreen() {
             ) : (
               <>
                 <p className="dm-mode-desc">
-                  Partie du {summary.date} terminée — voici votre score :
+                  Partie du {summary.date} terminée, voici ton score :
                 </p>
                 <p className="dm-mode-score">{summary.totalScore} pts</p>
                 <p className="dm-mode-squares" aria-label="Résultat des itinéraires">
@@ -128,29 +139,12 @@ export default function HomeScreen() {
             )}
           </section>
 
-          {/* ---------- Partie à la demande ---------- */}
-          <section className="dm-mode-card" aria-labelledby="dm-ondemand-title">
-            <p className="dm-mode-tag">Personnalisée · rejouable</p>
-            <h2 id="dm-ondemand-title">Partie à la demande</h2>
-            <p className="dm-mode-desc">
-              Choisissez le périmètre (Europe, ou France 100 % train), la
-              difficulté (taille des villes autorisées) et le nombre de tours
-              (3 à 5) : la partie est générée rien que pour vous.
-            </p>
-            <Link className="dm-btn dm-mode-cta" href="/a-la-demande">
-              Configurer une partie →
-            </Link>
-          </section>
-
           {/* ---------- Tutoriel ---------- */}
           <section className="dm-mode-card" aria-labelledby="dm-tuto-title">
-            <p className="dm-mode-tag">Apprendre en jouant</p>
+            <p className="dm-mode-tag">Tutoriel</p>
             <h2 id="dm-tuto-title">Comment jouer ?</h2>
             <p className="dm-mode-desc">
-              Découvrez les règles en jouant une partie de démonstration :
-              6 essais pour localiser la destination sur la carte, des indices
-              qui se débloquent après chaque essai manqué, et un score selon
-              votre rapidité.
+              Découvre les règles en jouant une partie d'essai !
             </p>
             <Link className="dm-btn dm-mode-cta" href="/jouer?tutoriel=1">
               📖 Lancer le tutoriel
@@ -159,7 +153,7 @@ export default function HomeScreen() {
         </div>
 
         <footer className="dm-foot">
-          Une seule partie quotidienne par jour · découvrez les règles dans le{" "}
+          Nouveau jeu quotidien à minuit (GMT + 1), découvre les règles dans le{" "}
           <Link href="/jouer?tutoriel=1">tutoriel</Link>.
         </footer>
       </main>

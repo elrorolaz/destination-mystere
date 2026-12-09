@@ -42,7 +42,7 @@ export function tutorialPanelsFor(
     panels.push({
       key: "start",
       title: "🎯 Principe du jeu",
-      body: "Une ville de départ et une durée de trajet vous sont données — en haut de l'écran, à côté de vos 6 essais (pastilles numérotées). Cliquez sur une ville de la carte pour deviner la destination mystérieuse de l'itinéraire.",
+      body: "Un itinéraire secret a été calculé entre deux villes. La ville de départ et la durée de trajet te sont données en haut de l'écran, ton objectif est de trouver la ville d'arrivée. Les pastilles numérotées t'indiquent ton nombre d'essais restants. Commence par cliquer sur une ville de la carte pour faire une première tentative.",
     });
   }
 
@@ -52,7 +52,7 @@ export function tutorialPanelsFor(
         ? {
             key: "dist",
             title: "📏 La distance au but",
-            body: "Après chaque essai, l'épingle sur la carte et la ligne de l'historique indiquent à combien de kilomètres se trouve votre proposition de la destination (« à X km du but »).",
+            body: "Après chaque essai, le chiffre sur la ville sélectionnée indique à combien de kilomètres se trouve ta proposition de la destination (« à X km du but »), tu peux également retrouver cette information dans le panneau en bas à droite.",
           }
         : {
             key: "dist",
@@ -67,7 +67,7 @@ export function tutorialPanelsFor(
       panels.push({
         key: hint.key,
         title: `🔓 Indice ${hint.key} débloqué`,
-        body: `${hint.title} — ${hint.body} Retrouvez cet indice dans le panneau « Indices » (colonne de droite).`,
+        body: `${hint.title} — ${hint.body} Retrouve cet indice dans le panneau « Indices » (colonne de droite).`,
       });
     }
   }

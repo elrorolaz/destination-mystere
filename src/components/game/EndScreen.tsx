@@ -165,13 +165,13 @@ export default function EndScreen({
             : "Tracé indicatif : infrastructure ferroviaire indisponible, lignes droites."}
         </p>
         <p className="dm-end-tip">
-          💡 Cliquez sur la carte pour masquer ce panneau et voir l&apos;itinéraire.
+          💡 Clique sur la carte pour masquer ce panneau et voir l&apos;itinéraire.
         </p>
 
         <section className="dm-feedback" aria-label="Cet itinéraire est-il réaliste ?">
           {feedback === null ? (
             <>
-              <p className="dm-feedback-q">Cet itinéraire vous paraît-il réaliste ?</p>
+              <p className="dm-feedback-q">Cet itinéraire te paraît-il réaliste ?</p>
               <div className="dm-feedback-actions">
                 <button
                   className="dm-btn dm-feedback-yes"
@@ -195,10 +195,10 @@ export default function EndScreen({
             </p>
           ) : feedback === "error" ? (
             <p className="dm-feedback-thanks">
-              Signalement non envoyé (réseau indisponible) — réessayez plus tard.
+              Signalement non envoyé (réseau indisponible) — réessaye plus tard.
             </p>
           ) : (
-            <p className="dm-feedback-thanks">Merci pour votre retour ! 👍</p>
+            <p className="dm-feedback-thanks">Merci pour ton retour ! 👍</p>
           )}
         </section>
 

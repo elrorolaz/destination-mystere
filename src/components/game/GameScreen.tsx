@@ -151,7 +151,7 @@ export default function GameScreen({
           void loadTraces({ route: challenge.routeIndex });
         }
       } catch {
-        if (!cancelled) setError("Connexion impossible. Rechargez la page.");
+        if (!cancelled) setError("Connexion impossible. Recharger la page.");
       }
     })();
     return () => {
