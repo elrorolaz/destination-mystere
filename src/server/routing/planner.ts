@@ -36,7 +36,7 @@ import {
   type RouterItinerary,
   type RouterLeg,
 } from "./transitous.ts";
-import { verifyJourney, type VerificationReport } from "./verify.ts";
+import { routeVerifyEnabled, verifyJourney, type VerificationReport } from "./verify.ts";
 import { mergeEdgeConnections } from "./cleanup.ts";
 import type { Journey } from "./types.ts";
 
@@ -305,7 +305,9 @@ export async function planJourney(
       segments: rawSegments,
     };
     let verified: Promise<VerificationReport>;
-    if (opts.verify === false) {
+    // opts.verify === false (tests) OU DISABLE_ROUTE_VERIFY=1 (désactivation
+    // sans supprimer le code) → vérification court-circuitée.
+    if (opts.verify === false || !routeVerifyEnabled()) {
       verified = Promise.resolve({ ok: true, reasons: [] } as VerificationReport);
     } else {
       opts.onPhase?.("verify");

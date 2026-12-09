@@ -8,7 +8,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { mapWithConcurrency } from "../src/server/routing/parallel.ts";
 import { planJourney } from "../src/server/routing/planner.ts";
-import { TransitousRouter } from "../src/server/routing/transitous.ts";
+import { generateAdHocRoute, type GenEnv } from "../src/server/ad-hoc-fill.ts";
+import { SCOPE_FILTERS } from "../src/server/scope-filters.ts";
+import { TransitousRouter, type Router } from "../src/server/routing/transitous.ts";
 import { verifyJourney } from "../src/server/routing/verify.ts";
 import type { Journey } from "../src/server/routing/types.ts";
 import type { AirportPick } from "../src/server/routing/flights.ts";
@@ -202,5 +204,59 @@ describe("TransitousRouter — géocodage mémoïsé", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("un échec transitoire n'est PAS mis en cache (pas de cache négatif)", async () => {
+    let fail = true;
+    const fetchMock = vi.fn(async () => {
+      if (fail) throw new Error("réseau coupé");
+      return {
+        ok: true,
+        json: async () => [{ name: "Paris", lat: 48.8566, lon: 2.3522, type: "PLACE" }],
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const router = new TransitousRouter("https://example.test");
+      expect(await router.geocodeAll("Paris")).toEqual([]); // échec
+      fail = false;
+      const hits = await router.geocodeAll("Paris"); // même texte : nouvel essai
+      expect(hits).toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("generateAdHocRoute — repli aléatoire après essais spéculatifs", () => {
+  it("si les essais spéculatifs échouent, le tirage aléatoire est quand même tenté", async () => {
+    // Routeur en panne : toutes les paires échouent. Le nombre d'appels plan
+    // doit dépasser les 4 essais spéculatifs → le repli aléatoire a tourné.
+    let calls = 0;
+    const down: Router = {
+      name: "down",
+      plan: async () => {
+        calls++;
+        return [];
+      },
+    };
+    const cities = [
+      { id: "paris", name: "Paris", country: "FR", lat: 48.8566, lng: 2.3522, population: 2200000, hasTrainStation: true, geohash: "u09" },
+      { id: "berlin", name: "Berlin", country: "DE", lat: 52.52, lng: 13.405, population: 3700000, hasTrainStation: true, geohash: "u33" },
+    ] as never[];
+    const env = {
+      cache: { cities, clusters: { isRef: () => true } },
+      airports: [],
+      router: down,
+      filter: SCOPE_FILTERS.europe,
+      minPop: 0,
+      seed: "test-seed",
+      dateKey: "2026-11-23",
+      exclude: new Set<string>(),
+    } as unknown as GenEnv;
+    const route = await generateAdHocRoute(env, 1, { speculative: 4 });
+    expect(route).toBeNull();
+    expect(calls).toBeGreaterThan(4); // 4 spéculatifs + repli aléatoire
   });
 });

@@ -53,6 +53,15 @@ export interface VerifyOptions {
 /** Concurrence des re-jeux de legs auprès du routeur (appels indépendants). */
 const VERIFY_LEG_CONCURRENCY = 4;
 
+/**
+ * La vérification du tracé (verifyJourney) peut être DÉSACTIVÉE sans supprimer
+ * le code : variable d'environnement DISABLE_ROUTE_VERIFY=1 (ex. pour mesurer
+ * si elle sert encore). Le code reste en place, seul l'appel est court-circuité.
+ */
+export function routeVerifyEnabled(): boolean {
+  return process.env.DISABLE_ROUTE_VERIFY !== "1";
+}
+
 const CONTINUITY_MAX_KM = 3;
 /** Durée totale max d'un défi publiable (au-delà, la paire est réessayée). */
 export const MAX_JOURNEY_MIN = 720; // 12 h

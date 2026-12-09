@@ -1,6 +1,6 @@
 // Planner M2 (routeur réel + vérification) — routeur factice, pas de réseau.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { haversineKm } from "../src/lib/geo/haversine.ts";
 import { planJourney } from "../src/server/routing/planner.ts";
 import type { AirportPick } from "../src/server/routing/flights.ts";
@@ -97,6 +97,42 @@ describe("planJourney — sélection et vérification", () => {
     const planned = await planJourney(paris, reims, { router: flip, airports, dateKey: "2026-11-23", timeIso: "2026-11-23T07:00:00Z" });
     expect(planned.verified.ok).toBe(false);
     expect(planned.verified.reasons.some((r) => r.includes("aucune ligne réelle"))).toBe(true);
+  });
+
+  it("DISABLE_ROUTE_VERIFY=1 : la vérification du tracé est court-circuitée (code conservé)", async () => {
+    // Routeur qui échouerait la vérification (ligne différente au re-jeu) :
+    // avec le flag, aucune vérification n'est lancée → verified.ok = true.
+    vi.stubEnv("DISABLE_ROUTE_VERIFY", "1");
+    try {
+      let calls = 0;
+      const flip = new FakeRouter((from, to) => {
+        calls++;
+        const line = calls === 1 ? "TER" : "AUTRE LIGNE";
+        return [makeItin([makeLeg("rail", from.name, to.name, { lineOrCarrier: line, durationMin: 60, fromCoord: [from.lat, from.lng], toCoord: [to.lat, to.lng] })])];
+      });
+      const planned = await planJourney(paris, reims, { router: flip, airports, dateKey: "2026-11-23", timeIso: "2026-11-23T07:00:00Z" });
+      expect(planned.verified.ok).toBe(true);
+      expect(calls).toBe(1); // aucun re-jeu de vérification
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("sans le flag, la vérification a bien lieu", async () => {
+    vi.stubEnv("DISABLE_ROUTE_VERIFY", "0");
+    try {
+      let calls = 0;
+      const flip = new FakeRouter((from, to) => {
+        calls++;
+        const line = calls === 1 ? "TER" : "AUTRE LIGNE";
+        return [makeItin([makeLeg("rail", from.name, to.name, { lineOrCarrier: line, durationMin: 60, fromCoord: [from.lat, from.lng], toCoord: [to.lat, to.lng] })])];
+      });
+      const planned = await planJourney(paris, reims, { router: flip, airports, dateKey: "2026-11-23", timeIso: "2026-11-23T07:00:00Z" });
+      expect(planned.verified.ok).toBe(false);
+      expect(calls).toBeGreaterThan(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("l'optimalité réutilise le plan direct du planner (pas de re-jeu)", async () => {

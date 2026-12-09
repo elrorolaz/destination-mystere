@@ -395,10 +395,23 @@ export class TransitousRouter implements Router {
         headers: { Accept: "application/json", "User-Agent": BROWSER_UA },
         signal: controller.signal,
       });
-      if (!res.ok) return [];
+      if (!res.ok) {
+        // Pas de silence : un 5xx/429 du routeur explique à lui seul une
+        // génération qui échoue sur TOUTES les paires (→ 503 côté jeu).
+        console.error(
+          "transitous plan HTTP " + res.status + " (" + from.name + " → " + to.name + " à " + timeIso + ")",
+        );
+        return [];
+      }
       const json = (await res.json()) as MotisResponse;
       return (json.itineraries ?? []).map(normalizeItinerary);
-    } catch {
+    } catch (err) {
+      // Timeout (AbortError) ou réseau injoignable : on logue pour diagnostiquer
+      // les 503 « dès la première tentative » (toutes les paires échouent).
+      console.error(
+        "transitous plan a échoué (" + from.name + " → " + to.name + ") :",
+        (err as Error).message,
+      );
       return [];
     } finally {
       clearTimeout(timer);
@@ -423,11 +436,16 @@ export class TransitousRouter implements Router {
         return { name: place!.name, lat: place!.lat, lng: place!.lng };
       })();
       this.geocodeCache.set(key, cached);
+      // Pas de cache négatif : un échec transitoire (réseau) ne doit pas être
+      // mémorisé à vie — on le retire pour retenter au prochain appel.
+      void cached.then((hit) => {
+        if (hit === null) this.geocodeCache.delete(key);
+      });
     }
     return cached;
   }
 
-  /** Tous les candidats géocodés (avec leur type STOP/PLACE) — mémoïsé. */
+  /** Tous les candidats géocodés (avec leur type STOP/PLACE) — mémoïsé (succès seulement). */
   geocodeAll(text: string): Promise<Array<TransitEndpoint & { type?: string }>> {
     let cached = this.geocodeAllCache.get(text);
     if (!cached) {
@@ -437,16 +455,24 @@ export class TransitousRouter implements Router {
           const res = await fetch(this.baseUrl + "/api/v1/geocode?" + params.toString(), {
             headers: { Accept: "application/json", "User-Agent": BROWSER_UA },
           });
-          if (!res.ok) return [];
+          if (!res.ok) {
+            console.error("transitous geocode HTTP " + res.status + " (" + text + ")");
+            return [];
+          }
           const json = (await res.json()) as Array<{ name?: string; lat?: number; lon?: number; type?: string }>;
           return json
             .filter((p) => typeof p.lat === "number" && typeof p.lon === "number")
             .map((p) => ({ name: p.name ?? text, lat: p.lat as number, lng: p.lon as number, type: p.type }));
-        } catch {
+        } catch (err) {
+          console.error("transitous geocode a échoué (" + text + ") :", (err as Error).message);
           return [];
         }
       })();
       this.geocodeAllCache.set(text, cached);
+      // Pas de cache négatif sur échec transitoire.
+      void cached.then((hits) => {
+        if (hits.length === 0) this.geocodeAllCache.delete(text);
+      });
     }
     return cached;
   }

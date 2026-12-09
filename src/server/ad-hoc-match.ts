@@ -98,8 +98,11 @@ async function generateFirstAdHocRoute(
     progressBase: 1,
   });
   if (!route) {
+    // Toutes les paires ont échoué (voir logs serveur : « paire rejetée » /
+    // « transytous plan a échoué » — typiquement routeur injoignable depuis
+    // le serveur, ou aucune paire vérifiée pour ce périmètre/difficulté).
     throw new GameError(
-      "Impossible de générer un itinéraire 1 pour ce périmètre/difficulté",
+      "Impossible de générer un itinéraire 1 pour ce périmètre/difficulté (routeur indisponible ou aucune paire vérifiée — voir logs serveur)",
       503,
     );
   }

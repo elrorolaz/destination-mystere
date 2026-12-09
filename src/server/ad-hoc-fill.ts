@@ -115,7 +115,14 @@ export async function planPair(
       onPhase: opts.onPhase,
     },
   );
-  if (!planned.verified.ok) return null;
+  if (!planned.verified.ok) {
+    // Diagnostic : pourquoi la paire est rejetée (sinon le 503 final est opaque).
+    console.error(
+      "paire rejetée " + origin.name + " → " + dest.name + " : non vérifié (" +
+        planned.verified.reasons.join("; ") + ")",
+    );
+    return null;
+  }
   return { journey: planned.journey, totalDurationMin: planned.journey.totalDurationMin };
 }
 
@@ -192,14 +199,21 @@ export async function generateAdHocRoute(
           new Promise<null>((resolve) => setTimeout(() => resolve(null), opts.deadlineMs! + 250)),
         ])
       : await allSettled;
-    if (settled === null) return null;
+    if (settled === null) return null; // deadline dépassée : on rend la main
     const ok = settled
       .map((r, i) => (r.status === "fulfilled" && r.value ? { attempt: pairs[i]!.attempt, value: r.value } : null))
       .filter((x): x is { attempt: number; value: { p: (typeof pairs)[number]; planned: { journey: StoredAdHocRoute["journey"]; totalDurationMin: number } } } => x !== null)
       .sort((a, b) => a.attempt - b.attempt);
-    if (ok.length === 0) return null;
-    const first = ok[0]!;
-    return toStoredRoute(slot, first.value.p, first.value.planned);
+    if (ok.length > 0) {
+      const first = ok[0]!;
+      return toStoredRoute(slot, first.value.p, first.value.planned);
+    }
+    // Aucun essai spéculatif n'a abouti : on CONTINUE sur le repli aléatoire
+    // ci-dessous (ne PAS rendre null ici — ce serait un 503 immédiat alors
+    // que des paires aléatoires auraient pu réussir).
+    console.error(
+      "generateAdHocRoute slot " + slot + " : " + pairs.length + " essais spéculatifs sans succès, repli aléatoire",
+    );
   }
 
   // 1) Paires déterministes (seed), vérifiées une à une (comme le quotidien).
@@ -217,8 +231,11 @@ export async function generateAdHocRoute(
     try {
       const planned = await planPair(env, pair.origin, pair.dest, pair.allowAir, { onPhase });
       if (planned) return toStoredRoute(slot, pair, planned);
-    } catch {
-      // paire sans itinéraire : on essaie la suivante
+    } catch (err) {
+      // paire sans itinéraire : on essaie la suivante (log pour diagnostiquer).
+      console.error(
+        "paire rejetée " + pair.origin.name + " → " + pair.dest.name + " : " + (err as Error).message,
+      );
     }
   }
   // 2) Repli : tirage aléatoire (toujours paramétré par le filtre du périmètre).
