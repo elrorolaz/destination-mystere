@@ -13,14 +13,18 @@
 //                    itinéraire réaliste proposé par le routeur (tolérance
 //                    configurable), ou que le candidat avion quand il y en a un.
 //
-// Coût : ~(#legs + 1) appels au routeur, une fois par jour au cron — négligeable.
+// Coût : ~#legs appels au routeur, lancés en PARALLÈLE (concurrence limitée),
+// plus zéro appel supplémentaire pour l'optimalité quand l'appelant fournit
+// directItineraries (c'est le cas du planner) — une fois par jour au cron.
 
 import { haversineKm } from "../../lib/geo/haversine.ts";
-import type { Journey, JourneySegment } from "./types.ts";
+import type { Journey } from "./types.ts";
 import { estimateFlightDurationMin, type AirportPick } from "./flights.ts";
+import { mapWithConcurrency } from "./parallel.ts";
 import {
   selectItinerary,
   type Router,
+  type RouterItinerary,
   type TransitEndpoint,
 } from "./transitous.ts";
 
@@ -34,7 +38,16 @@ export interface VerifyOptions {
   toleranceMin?: number;
   /** Seuil de distance minimale d'un aéroport (km). */
   minAirportKm?: number;
+  /**
+   * Itinéraires directs origine→destination DÉJÀ calculés par l'appelant
+   * (planner) : réutilisés pour le contrôle d'optimalité au lieu de re-jouer
+   * un appel routeur. Absent → verifyJourney refait l'appel elle-même.
+   */
+  directItineraries?: RouterItinerary[];
 }
+
+/** Concurrence des re-jeux de legs auprès du routeur (appels indépendants). */
+const VERIFY_LEG_CONCURRENCY = 4;
 
 const CONTINUITY_MAX_KM = 3;
 /** Durée totale max d'un défi publiable (au-delà, la paire est réessayée). */
@@ -105,30 +118,36 @@ export async function verifyJourney(
     reasons.push("le trajet n'arrive pas à la destination (" + endpoints.dest.name + ")");
   }
 
-  /* ---- 2. Existence réelle de chaque leg ---- */
-  for (const s of segs) {
-    if (s.kind === "connection") continue;
+  /* ---- 2. Existence réelle de chaque leg ----
+   * Les re-jeux auprès du routeur sont INDÉPENDANTS : ils tournent en
+   * parallèle (concurrence limitée) — c'était séquentiel, et chaque appel
+   * pouvait coûter jusqu'à 20 s (timeout), ce qui rallongeait d'autant la
+   * génération quand un leg échouait. Les motifs restent ordonnés par index
+   * de segment (résultats réassemblés dans l'ordre). */
+  const perSegment = await mapWithConcurrency(segs, VERIFY_LEG_CONCURRENCY, async (s) => {
+    const segReasons: string[] = [];
+    if (s.kind === "connection") return segReasons;
     // Leg estimé (navette aéroport §5.2) : pas de GTFS à rejouer, mais il
     // doit arriver exactement à l'aéroport du vol (contrôlé par le chaînage).
-    if (s.estimated) continue;
+    if (s.estimated) return segReasons;
     if (s.kind === "air") {
       const mFrom = /\(([A-Z]{3})\)\s*$/.exec(s.from);
       const mTo = /\(([A-Z]{3})\)\s*$/.exec(s.to);
       const okFrom = mFrom && airports.some((a) => a.iata === mFrom[1]);
       const okTo = mTo && airports.some((a) => a.iata === mTo[1]);
       if (!okFrom || !okTo) {
-        reasons.push("segment " + s.index + " : aéroport inconnu du dataset IATA (" + s.from + " → " + s.to + ")");
-        continue;
+        segReasons.push("segment " + s.index + " : aéroport inconnu du dataset IATA (" + s.from + " → " + s.to + ")");
+        return segReasons;
       }
       if (s.fromCoord && s.toCoord) {
         const km = haversineKm(s.fromCoord[0], s.fromCoord[1], s.toCoord[0], s.toCoord[1]);
-        if (km < minAirportKm) reasons.push("segment " + s.index + " : vol trop court (" + Math.round(km) + " km)");
+        if (km < minAirportKm) segReasons.push("segment " + s.index + " : vol trop court (" + Math.round(km) + " km)");
         const expected = estimateFlightDurationMin(km);
         if (Math.abs(s.durationMin - expected) > 30) {
-          reasons.push("segment " + s.index + " : durée de vol invraisemblable (" + s.durationMin + " min vs ~" + expected + " min)");
+          segReasons.push("segment " + s.index + " : durée de vol invraisemblable (" + s.durationMin + " min vs ~" + expected + " min)");
         }
       }
-      continue;
+      return segReasons;
     }
     // Leg rail/urban : rejoué auprès du routeur À L'HEURE RÉELLE DU LEG
     // (startTime du segment, moins 5 min de marge car le routeur exclut la
@@ -137,8 +156,11 @@ export async function verifyJourney(
     // (TER, TGV…) existe bien à cet horaire.
     const from = { name: s.from, lat: s.fromCoord?.[0] ?? endpoints.origin.lat, lng: s.fromCoord?.[1] ?? endpoints.origin.lng };
     const to = { name: s.to, lat: s.toCoord?.[0] ?? endpoints.dest.lat, lng: s.toCoord?.[1] ?? endpoints.dest.lng };
-    const legTime = s.startTime
-      ? new Date(Date.parse(s.startTime) - 5 * 60000).toISOString().replace(/\.\d{3}Z$/, "Z")
+    // Garde-fou : un startTime malformé (NaN) ne doit pas faire planter toute
+    // la vérification (RangeError sur toISOString) — on retombe sur l'heure du défi.
+    const parsed = s.startTime ? Date.parse(s.startTime) : NaN;
+    const legTime = Number.isFinite(parsed)
+      ? new Date(parsed - 5 * 60000).toISOString().replace(/\.\d{3}Z$/, "Z")
       : timeIso;
     const plans = await router.plan(from, to, legTime, 5);
     const matching = plans.flatMap((it) => it.legs).filter((l) => {
@@ -151,10 +173,10 @@ export async function verifyJourney(
     });
     const found = matching.length > 0;
     if (!found) {
-      reasons.push(
+      segReasons.push(
         "segment " + s.index + " : aucune ligne réelle " + s.kind + " « " + s.lineOrCarrier + " » entre « " + s.from + " » et « " + s.to + " » à " + legTime + " (GTFS)",
       );
-      continue;
+      return segReasons;
     }
     // Toutes les correspondances/arrêts intermédiaires annoncés doivent être
     // bien desservis par la ligne trouvée (le leg existe VRAIMENT en entier).
@@ -165,16 +187,22 @@ export async function verifyJourney(
         return wanted.every((w) => served.has(w));
       });
       if (!stopsOk) {
-        reasons.push(
+        segReasons.push(
           "segment " + s.index + " : arrêts intermédiaires non desservis par la ligne « " +
             s.lineOrCarrier + " » (attendus : " + wanted.join(", ") + ")",
         );
       }
     }
-  }
+    return segReasons;
+  });
+  for (const segReasons of perSegment) reasons.push(...segReasons);
 
-  /* ---- 3. Optimalité (contre le meilleur itinéraire réaliste du routeur) ---- */
-  const directPlans = await router.plan(endpoints.origin, endpoints.dest, timeIso, 8);
+  /* ---- 3. Optimalité (contre le meilleur itinéraire réaliste du routeur) ----
+   * Le planner a DÉJÀ planifié origine→destination : on réutilise ces
+   * itinéraires (opts.directItineraries) au lieu de re-faire l'appel. */
+  const directPlans =
+    opts.directItineraries ??
+    (await router.plan(endpoints.origin, endpoints.dest, timeIso, 8)).filter((it) => it.legs.length > 0);
   const bestDirect = selectItinerary(directPlans);
   if (bestDirect) {
     const hasAir = segs.some((s) => s.kind === "air");

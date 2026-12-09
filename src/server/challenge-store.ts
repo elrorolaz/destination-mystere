@@ -56,27 +56,71 @@ export async function excludedPairs(date: Date): Promise<Set<string>> {
 
 /* ---------- Génération des trois itinéraires à l'initialisation ---------- */
 
+export interface SlotResult {
+  slot: number;
+  status: "exists" | "created" | "error";
+  route: RouteWithCities | null;
+}
+
 /**
- * Garantit les ROUTE_COUNT itinéraires du jour : ceux qui manquent sont
- * calculés maintenant (await), dans l'ordre des slots. C'est le point
- * d'entrée du chargement du jeu — ensuite, plus aucune génération jusqu'à
- * relancer une partie (🎲 reroll en dev régénère les trois itinéraires).
+ * Garantit les ROUTE_COUNT itinéraires d'une date : ceux qui manquent sont
+ * calculés maintenant. Les slots manquants sont générés EN PARALLÈLE (chaque
+ * génération enchaînait auparavant plusieurs appels routeur séquentiels :
+ * le 1ᵉʳ chargement du jeu attendait les trois générations bout à bout).
+ *
+ * Anti-doublon : deux slots générés en parallèle peuvent rarement tirer la
+ * même paire (l'exclusion ne voit que la base à ce moment-là) — le slot le
+ * plus élevé est alors regénéré avec les paires déjà prises. Hors doublon,
+ * le résultat est identique à la génération séquentielle (graines par slot).
  */
-export async function ensureTodayRoutes(): Promise<RouteWithCities[]> {
-  const dateKey = parisDateKey();
-  const date = challengeDateFromKey(dateKey);
+export async function ensureRoutesForDate(date: Date, dateKey: string): Promise<SlotResult[]> {
   await db.dailyChallenge.upsert({
     where: { challengeDate: date },
     create: { challengeDate: date },
     update: {},
   });
-  const routes: RouteWithCities[] = [];
+  const existing = await db.dailyRoute.findMany({
+    where: { challengeDate: date },
+    include: { originCity: true, destinationCity: true },
+    orderBy: { routeIndex: "asc" },
+  });
+  const results: SlotResult[] = existing.map((r) => ({ slot: r.routeIndex, status: "exists", route: r }));
+  const missing: number[] = [];
   for (let slot = 1; slot <= ROUTE_COUNT; slot++) {
-    let route = await getRoute(date, slot);
-    if (!route) route = await generateRouteForSlot(date, dateKey, slot);
-    if (route) routes.push(route);
+    if (!existing.some((r) => r.routeIndex === slot)) missing.push(slot);
   }
-  return routes;
+  if (missing.length > 0) {
+    const generated = await Promise.all(missing.map((slot) => generateRouteForSlot(date, dateKey, slot)));
+    const seen = new Set(existing.map((r) => r.originCityId + ">" + r.destCityId));
+    for (let i = 0; i < missing.length; i++) {
+      const slot = missing[i]!;
+      let route = generated[i] ?? null;
+      // Regénère en cas de paire déjà prise par un autre slot (parallélisme).
+      let guard = 0;
+      while (route && seen.has(route.originCityId + ">" + route.destCityId) && guard < 3) {
+        guard++;
+        route = await generateRouteForSlot(date, dateKey, slot);
+      }
+      if (route) seen.add(route.originCityId + ">" + route.destCityId);
+      results.push({ slot, status: route ? "created" : "error", route });
+    }
+  }
+  return results.sort((a, b) => a.slot - b.slot);
+}
+
+/**
+ * Garantit les ROUTE_COUNT itinéraires du jour : ceux qui manquent sont
+ * calculés maintenant (await). C'est le point d'entrée du chargement du
+ * jeu — ensuite, plus aucune génération jusqu'à relancer une partie
+ * (🎲 reroll en dev régénère les trois itinéraires).
+ */
+export async function ensureTodayRoutes(): Promise<RouteWithCities[]> {
+  const dateKey = parisDateKey();
+  const date = challengeDateFromKey(dateKey);
+  const results = await ensureRoutesForDate(date, dateKey);
+  return results
+    .map((r) => r.route)
+    .filter((r): r is RouteWithCities => r !== null);
 }
 
 /* ---------- Génération d'un slot ---------- */

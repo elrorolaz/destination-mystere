@@ -211,9 +211,14 @@ export async function generateDailyChallenge(
       // la destination quand elle en a une ; sinon centre-ville.
       // Le pays est transmis : un trajet France → France reste 100 % rail
       // (le candidat avion n'est construit que si les pays diffèrent).
-      const originEp = { ...(await resolveEndpoint(router, pair.origin, true)), country: pair.origin.country };
-      const destEp = { ...(await resolveEndpoint(router, pair.dest, pair.dest.hasTrainStation)), country: pair.dest.country };
-      const planned = await planJourney(originEp, destEp, {
+      // Les deux résolutions géocodées sont INDÉPENDANTES : en parallèle.
+      const [originEp, destEp] = await Promise.all([
+        resolveEndpoint(router, pair.origin, true),
+        resolveEndpoint(router, pair.dest, pair.dest.hasTrainStation),
+      ]);
+      const origin = { ...originEp, country: pair.origin.country };
+      const dest = { ...destEp, country: pair.dest.country };
+      const planned = await planJourney(origin, dest, {
         router,
         airports,
         dateKey,

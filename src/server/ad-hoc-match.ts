@@ -84,20 +84,22 @@ async function planPair(
   dest: (typeof env.cache.cities)[number],
   allowAir: boolean,
 ): Promise<{ journey: StoredAdHocRoute["journey"]; totalDurationMin: number } | null> {
-  const originEp = {
-    ...(await resolveEndpoint(env.router, origin, true)),
-    country: origin.country,
-  };
-  const destEp = {
-    ...(await resolveEndpoint(env.router, dest, dest.hasTrainStation)),
-    country: dest.country,
-  };
-  const planned = await planJourney(originEp, destEp, {
-    router: env.router,
-    airports: env.airports,
-    dateKey: env.dateKey,
-    allowAir,
-  });
+  // Résolutions géocodées indépendantes : en parallèle (un aller-retour de moins
+  // sur le chemin critique de la génération).
+  const [originEp, destEp] = await Promise.all([
+    resolveEndpoint(env.router, origin, true),
+    resolveEndpoint(env.router, dest, dest.hasTrainStation),
+  ]);
+  const planned = await planJourney(
+    { ...originEp, country: origin.country },
+    { ...destEp, country: dest.country },
+    {
+      router: env.router,
+      airports: env.airports,
+      dateKey: env.dateKey,
+      allowAir,
+    },
+  );
   if (!planned.verified.ok) return null;
   return { journey: planned.journey, totalDurationMin: planned.journey.totalDurationMin };
 }
@@ -274,9 +276,11 @@ export async function createAdHocMatch(
   rec.count++;
   creationsByGuest.set(guestKey, rec);
 
-  if (existing) await deleteAdHocSession(existing.id, existing.adHocMatchId);
-
+  // Générer les itinéraires AVANT de supprimer l'ancien match : si la
+  // génération échoue (routeur indisponible…), l'erreur est renvoyée mais le
+  // match en cours est CONSERVÉ au lieu de laisser l'invité sans rien.
   const routes = await generateAdHocRoutes(config);
+  if (existing) await deleteAdHocSession(existing.id, existing.adHocMatchId);
   return startAdHocSession(guestKey, {
     scope: config.scope,
     difficulty: config.difficulty,

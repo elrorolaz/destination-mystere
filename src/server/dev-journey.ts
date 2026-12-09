@@ -181,9 +181,16 @@ export async function pickRandomChallenge(
     if (zone === "FR" && kmOD < 80) continue;
     if (zone === "EU" && kmOD < (allowAir ? 600 : 250)) continue;
     try {
-      const originEp = { ...(await resolveEndpoint(router, origin, true)), country: origin.country };
-      const destEp = { ...(await resolveEndpoint(router, dest, dest.hasTrainStation)), country: dest.country };
-      const planned = await planJourney(originEp, destEp, { router, airports, dateKey, allowAir });
+      // Résolutions géocodées indépendantes : en parallèle.
+      const [originEp, destEp] = await Promise.all([
+        resolveEndpoint(router, origin, true),
+        resolveEndpoint(router, dest, dest.hasTrainStation),
+      ]);
+      const planned = await planJourney(
+        { ...originEp, country: origin.country },
+        { ...destEp, country: dest.country },
+        { router, airports, dateKey, allowAir },
+      );
       if (!planned.verified.ok) continue;
       return {
         zone,

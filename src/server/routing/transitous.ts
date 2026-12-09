@@ -360,6 +360,13 @@ export function itineraryToSegments(it: RouterItinerary): JourneySegment[] {
 
 export class TransitousRouter implements Router {
   readonly name = "transitous";
+  // Géocodage mémoïsé (par process) : les données géocodées sont STATIQUES,
+  // et la génération réutilise souvent les mêmes noms (aéroports des accès
+  // avion, villes des paires réessayées) — chaque appel économisé est un
+  // aller-retour HTTP de moins sur le chemin critique de la génération.
+  // On cache la PROMESSE pour dédupliquer aussi les appels concurrents.
+  private readonly geocodeAllCache = new Map<string, Promise<Array<TransitEndpoint & { type?: string }>>>();
+  private readonly geocodeCache = new Map<string, Promise<TransitEndpoint | null>>();
   constructor(private readonly baseUrl: string = TRANSITOUS_BASE_URL) {}
 
   async plan(
@@ -398,29 +405,44 @@ export class TransitousRouter implements Router {
    *                   on planifie gare → gare quand la ville a une gare.
    */
   async geocode(text: string, preferStop = false): Promise<TransitEndpoint | null> {
-    const hits = await this.geocodeAll(text);
-    if (hits.length === 0) return null;
-    const place = preferStop
-      ? (hits.find((p) => p.type === "STOP") ?? hits.find((p) => p.type === "PLACE") ?? hits[0])
-      : (hits.find((p) => p.type === "PLACE") ?? hits.find((p) => p.type === "STOP") ?? hits[0]);
-    return { name: place!.name, lat: place!.lat, lng: place!.lng };
+    const key = (preferStop ? "1:" : "0:") + text;
+    let cached = this.geocodeCache.get(key);
+    if (!cached) {
+      cached = (async () => {
+        const hits = await this.geocodeAll(text);
+        if (hits.length === 0) return null;
+        const place = preferStop
+          ? (hits.find((p) => p.type === "STOP") ?? hits.find((p) => p.type === "PLACE") ?? hits[0])
+          : (hits.find((p) => p.type === "PLACE") ?? hits.find((p) => p.type === "STOP") ?? hits[0]);
+        return { name: place!.name, lat: place!.lat, lng: place!.lng };
+      })();
+      this.geocodeCache.set(key, cached);
+    }
+    return cached;
   }
 
-  /** Tous les candidats géocodés (avec leur type STOP/PLACE). */
-  async geocodeAll(text: string): Promise<Array<TransitEndpoint & { type?: string }>> {
-    const params = new URLSearchParams({ text, count: "10" });
-    try {
-      const res = await fetch(this.baseUrl + "/api/v1/geocode?" + params.toString(), {
-        headers: { Accept: "application/json", "User-Agent": BROWSER_UA },
-      });
-      if (!res.ok) return [];
-      const json = (await res.json()) as Array<{ name?: string; lat?: number; lon?: number; type?: string }>;
-      return json
-        .filter((p) => typeof p.lat === "number" && typeof p.lon === "number")
-        .map((p) => ({ name: p.name ?? text, lat: p.lat as number, lng: p.lon as number, type: p.type }));
-    } catch {
-      return [];
+  /** Tous les candidats géocodés (avec leur type STOP/PLACE) — mémoïsé. */
+  geocodeAll(text: string): Promise<Array<TransitEndpoint & { type?: string }>> {
+    let cached = this.geocodeAllCache.get(text);
+    if (!cached) {
+      cached = (async () => {
+        const params = new URLSearchParams({ text, count: "10" });
+        try {
+          const res = await fetch(this.baseUrl + "/api/v1/geocode?" + params.toString(), {
+            headers: { Accept: "application/json", "User-Agent": BROWSER_UA },
+          });
+          if (!res.ok) return [];
+          const json = (await res.json()) as Array<{ name?: string; lat?: number; lon?: number; type?: string }>;
+          return json
+            .filter((p) => typeof p.lat === "number" && typeof p.lon === "number")
+            .map((p) => ({ name: p.name ?? text, lat: p.lat as number, lng: p.lon as number, type: p.type }));
+        } catch {
+          return [];
+        }
+      })();
+      this.geocodeAllCache.set(text, cached);
     }
+    return cached;
   }
 }
 

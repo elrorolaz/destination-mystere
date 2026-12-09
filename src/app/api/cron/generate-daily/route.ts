@@ -14,13 +14,10 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { challengeDateFromKey, parisDateKey } from "../../../../lib/paris-date.ts";
-import { ROUTE_COUNT } from "../../../../lib/game-types.ts";
 import {
-  generateRouteForSlot,
-  getRoute,
+  ensureRoutesForDate,
   getTodayRoutes,
 } from "../../../../server/challenge-store.ts";
-import { db } from "../../../../lib/db.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -60,32 +57,24 @@ export async function POST(req: NextRequest) {
   const results = [];
   for (const dateKey of dateKeys) {
     const date = challengeDateFromKey(dateKey);
-    await db.dailyChallenge.upsert({
-      where: { challengeDate: date },
-      create: { challengeDate: date },
-      update: {},
+    // Les 3 itinéraires manquants d'une date sont générés EN PARALLÈLE
+    // (ensureRoutesForDate) : le cron génère aujourd'hui + demain, et chaque
+    // génération enchaîne plusieurs appels au routeur.
+    const slotResults = await ensureRoutesForDate(date, dateKey);
+    results.push({
+      date: dateKey,
+      routes: slotResults.map((r) =>
+        r.route
+          ? {
+              route: r.slot,
+              status: r.status,
+              origin: r.route.originCity.name,
+              destination: r.route.destinationCity.name,
+              totalDurationMin: r.route.totalDurationMin,
+            }
+          : { route: r.slot, status: r.status, error: "génération et repli ont échoué" },
+      ),
     });
-    const dateResults = [];
-    for (let slot = 1; slot <= ROUTE_COUNT; slot++) {
-      const existing = await getRoute(date, slot);
-      if (existing) {
-        dateResults.push({ route: slot, status: "exists" });
-        continue;
-      }
-      const route = await generateRouteForSlot(date, dateKey, slot);
-      if (route) {
-        dateResults.push({
-          route: slot,
-          status: "created",
-          origin: route.originCity.name,
-          destination: route.destinationCity.name,
-          totalDurationMin: route.totalDurationMin,
-        });
-      } else {
-        dateResults.push({ route: slot, status: "error", error: "génération et repli ont échoué" });
-      }
-    }
-    results.push({ date: dateKey, routes: dateResults });
   }
   return NextResponse.json({ ok: true, results });
 }

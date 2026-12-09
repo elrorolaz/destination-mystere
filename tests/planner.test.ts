@@ -85,31 +85,32 @@ describe("planJourney — sélection et vérification", () => {
   });
 
   it("un itinéraire non vérifiable est marqué (verified.ok = false)", async () => {
-    // Le routeur propose 60 min au planner, mais la vérification re-joue les legs
-    // à des coordonnées décalées : on simule un écart en faisant échouer la vérif
-    // via un journey plus lent que le best (tolérance 5 min).
-    const slow = new FakeRouter((from, to) => [
-      makeItin([
-        makeLeg("rail", from.name, to.name, {
-          lineOrCarrier: "TER",
-          durationMin: from.name === paris.name && to.name === reims.name ? 60 : 200,
-          fromCoord: [from.lat, from.lng],
-          toCoord: [to.lat, to.lng],
-        }),
-      ]),
-    ]);
-    // Ici le planner voit 60 min (appel direct) — la vérif rejoue la même requête (60) → ok.
-    // On force plutôt un journey sous-optimal via un routeur qui change de réponse :
+    // Le planner voit un TER Paris → Reims (1er appel), mais la vérification
+    // re-joue le leg et le routeur répond alors une AUTRE ligne : le leg
+    // annoncé n'existe pas à cet horaire → rejet.
     let calls = 0;
     const flip = new FakeRouter((from, to) => {
       calls++;
-      const min = calls === 1 ? 300 : 60; // 1er appel (planner) lent, suivants rapides
-      return [makeItin([makeLeg("rail", from.name, to.name, { lineOrCarrier: "TER", durationMin: min, fromCoord: [from.lat, from.lng], toCoord: [to.lat, to.lng] })])];
+      const line = calls === 1 ? "TER" : "TGV INOUI";
+      return [makeItin([makeLeg("rail", from.name, to.name, { lineOrCarrier: line, durationMin: 60, fromCoord: [from.lat, from.lng], toCoord: [to.lat, to.lng] })])];
     });
     const planned = await planJourney(paris, reims, { router: flip, airports, dateKey: "2026-11-23", timeIso: "2026-11-23T07:00:00Z" });
     expect(planned.verified.ok).toBe(false);
-    expect(planned.verified.reasons.some((r) => r.includes("sous-optimal"))).toBe(true);
-    void slow;
+    expect(planned.verified.reasons.some((r) => r.includes("aucune ligne réelle"))).toBe(true);
+  });
+
+  it("l'optimalité réutilise le plan direct du planner (pas de re-jeu)", async () => {
+    // 1er appel (planner) lent, suivants rapides : si la vérification re-jouait
+    // l'optimalité, elle conclurait « sous-optimal » ; avec directItineraries
+    // elle compare contre ce que le planner a déjà vu → vérifié.
+    let calls = 0;
+    const flip = new FakeRouter((from, to) => {
+      calls++;
+      const min = calls === 1 ? 300 : 60;
+      return [makeItin([makeLeg("rail", from.name, to.name, { lineOrCarrier: "TER", durationMin: min, fromCoord: [from.lat, from.lng], toCoord: [to.lat, to.lng] })])];
+    });
+    const planned = await planJourney(paris, reims, { router: flip, airports, dateKey: "2026-11-23", timeIso: "2026-11-23T07:00:00Z" });
+    expect(planned.verified.ok).toBe(true);
   });
 });
 
