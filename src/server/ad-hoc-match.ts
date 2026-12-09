@@ -30,7 +30,15 @@ import {
   buildGenEnv,
   generateAdHocRoute,
   kickAdHocFill,
+  ROUTE_SUBSTEPS,
 } from "./ad-hoc-fill.ts";
+import {
+  beginProgress,
+  createProgressKey,
+  failProgress,
+  finishProgress,
+  setProgressStep,
+} from "./generation-progress.ts";
 import type { Router } from "./routing/router.ts";
 
 /** Limite de créations de matchs à la demande par invité et par jour (§7). */
@@ -63,56 +71,39 @@ export async function deleteAdHocSession(
 
 /* ---------- Génération d'un itinéraire (planner réel + vérification M2) ---------- */
 
-/**
- * Délai max pour la route 1 d'un match à la demande : la réponse de
- * POST /api/match doit arriver en moins de 7 s quoi qu'il arrive.
- */
-export const FIRST_ROUTE_DEADLINE_MS = 5500;
-/** Timeout par appel routeur pendant cette génération bornée. */
-export const FIRST_ROUTE_CALL_TIMEOUT_MS = 4000;
-/** Paires seedées essayées en parallèle (spéculatif) pour la route 1. */
+/** Paires seedées essayées EN PARALLÈLE (spéculatif) pour la route 1. */
 export const FIRST_ROUTE_SPECULATIVE = 4;
 
 /**
- * Génère UNIQUEMENT la route 1 du match, dans un délai borné
- * (FIRST_ROUTE_DEADLINE_MS) : plusieurs paires seedées sont essayées en
- * parallèle et la première vérifiée gagne. Renvoie la graine utilisée : les
- * routes 2..N seront produites par le remplissage arrière-plan (ad-hoc-fill.ts)
- * avec la même graine, donc exactement les mêmes itinéraires qu'une génération
- * d'un bloc. Si aucune paire ne vérifie dans le délai → repli sur le fixture
- * figé (§6.5), instantané : la réponse reste < 7 s.
+ * Génère UNIQUEMENT la route 1 du match : plusieurs paires seedées sont
+ * essayées en parallèle et la première vérifiée gagne (même résultat que le
+ * séquentiel, plus rapide). PAS de repli sur un itinéraire figé en cas de
+ * lenteur : on préfère attendre (l'écran de chargement affiche la progression)
+ * plutôt que de servir un trajet sans intérêt — échec total → GameError 503.
+ *
+ * Renvoie la graine utilisée : les routes 2..N seront produites par le
+ * remplissage arrière-plan (ad-hoc-fill.ts) avec la même graine, donc
+ * exactement les mêmes itinéraires qu'une génération d'un bloc.
  */
 async function generateFirstAdHocRoute(
   config: OnDemandConfig,
-  opts: { router?: Router } = {},
+  opts: { router?: Router; progressKey?: string } = {},
 ): Promise<{ route: StoredAdHocRoute; seed: string }> {
   const seed = crypto.randomUUID();
   const env = await buildGenEnv(config, seed, opts);
-  const route =
-    (await generateAdHocRoute(env, 1, {
-      deadlineMs: FIRST_ROUTE_DEADLINE_MS,
-      callTimeoutMs: FIRST_ROUTE_CALL_TIMEOUT_MS,
-      speculative: FIRST_ROUTE_SPECULATIVE,
-    })) ?? null;
-  if (route) return { route, seed };
-  // Repli §6.5 : fixture figé (calcul instantané, aucune attente routeur).
-  const fixture = await loadFixtureJourney();
-  if (!fixture) {
+  if (opts.progressKey) setProgressStep(opts.progressKey, 1); // « préparation des données » terminée
+  const route = await generateAdHocRoute(env, 1, {
+    speculative: FIRST_ROUTE_SPECULATIVE,
+    progressKey: opts.progressKey,
+    progressBase: 1,
+  });
+  if (!route) {
     throw new GameError(
       "Impossible de générer un itinéraire 1 pour ce périmètre/difficulté",
       503,
     );
   }
-  return {
-    route: {
-      routeIndex: 1,
-      originCityId: fixture.originCityId,
-      destCityId: fixture.destCityId,
-      journey: fixture.journey,
-      totalDurationMin: fixture.journey.totalDurationMin,
-    },
-    seed,
-  };
+  return { route, seed };
 }
 
 /* ---------- Création / reprise ---------- */
@@ -192,13 +183,23 @@ export async function createAdHocMatch(
   rec.count++;
   creationsByGuest.set(guestKey, rec);
 
-  // Génération PROGRESSIVE : seule la route 1 est calculée maintenant (la
-  // réponse part vite) ; les routes 2..N sont générées en arrière-plan pendant
-  // la manche 1 (kickAdHocFill) et stockées au fur et à mesure dans
-  // AdHocMatch.routes. La génération de la route 1 a lieu AVANT de supprimer
-  // l'ancien match : si elle échoue, l'erreur est renvoyée mais le match en
-  // cours est CONSERVÉ.
-  const { route, seed } = await generateFirstAdHocRoute(config, opts);
+  // Génération PROGRESSIVE : seule la route 1 est calculée maintenant ; les
+  // routes 2..N sont générées en arrière-plan pendant la manche 1
+  // (kickAdHocFill) et stockées au fur et à mesure dans AdHocMatch.routes.
+  // La génération de la route 1 a lieu AVANT de supprimer l'ancien match :
+  // si elle échoue, l'erreur est renvoyée mais le match en cours est CONSERVÉ.
+  // Suivi de progression pour l'écran de chargement (GET /api/match/progress).
+  const progressKey = createProgressKey(guestKey);
+  beginProgress(progressKey, "create", ["Préparation des données", ...ROUTE_SUBSTEPS]);
+  let first: { route: StoredAdHocRoute; seed: string };
+  try {
+    first = await generateFirstAdHocRoute(config, { ...opts, progressKey });
+    finishProgress(progressKey);
+  } catch (err) {
+    failProgress(progressKey, (err as Error).message);
+    throw err;
+  }
+  const { route, seed } = first;
   if (existing) await deleteAdHocSession(existing.id, existing.adHocMatchId);
   const { state, matchId } = await startAdHocSession(guestKey, {
     scope: config.scope,

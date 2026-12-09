@@ -25,6 +25,7 @@ import {
   type OnDemandScope,
 } from "../lib/on-demand.ts";
 import type { StoredAdHocRoute } from "./game-service.ts";
+import { beginProgress, failProgress, finishProgress, setProgressStep } from "./generation-progress.ts";
 import { getCitiesCache, type CityCache } from "./cities.ts";
 import { getMajorAirports } from "./dev-journey.ts";
 import { planJourney } from "./routing/planner.ts";
@@ -78,7 +79,14 @@ export interface GenRouteOpts {
   callTimeoutMs?: number;
   /** Nombre de paires seedées essayées EN PARALLÈLE (mode deadline). */
   speculative?: number;
+  /** Clé de suivi de progression (affichage de l'écran de chargement). */
+  progressKey?: string;
+  /** Index de base des étapes de cette route dans la progression globale. */
+  progressBase?: number;
 }
+
+/** Sous-étapes d'une route, relatives à progressBase : 0=choix paire, 1=calcul, 2=vérif. */
+export const ROUTE_SUBSTEPS = ["Choix de la paire de villes", "Calcul de l'itinéraire", "Vérification des tronçons réels"] as const;
 
 /** Planifie et vérifie la paire, comme generateDailyChallenge (M2). */
 export async function planPair(
@@ -86,7 +94,7 @@ export async function planPair(
   origin: (typeof env.cache.cities)[number],
   dest: (typeof env.cache.cities)[number],
   allowAir: boolean,
-  opts: { callTimeoutMs?: number; deadline?: number } = {},
+  opts: { callTimeoutMs?: number; deadline?: number; onPhase?: (phase: "plan" | "air" | "verify") => void } = {},
 ): Promise<{ journey: StoredAdHocRoute["journey"]; totalDurationMin: number } | null> {
   // Résolutions géocodées indépendantes : en parallèle (un aller-retour de moins
   // sur le chemin critique de la génération).
@@ -104,6 +112,7 @@ export async function planPair(
       allowAir,
       callTimeoutMs: opts.callTimeoutMs,
       deadline: opts.deadline,
+      onPhase: opts.onPhase,
     },
   );
   if (!planned.verified.ok) return null;
@@ -140,9 +149,23 @@ export async function generateAdHocRoute(
   const isRef = (id: string) => env.cache.clusters.isRef(id);
   const seedKey = env.seed + "#r" + slot;
 
-  if (opts.deadlineMs != null) {
-    const deadline = Date.now() + opts.deadlineMs;
-    const n = Math.min(opts.speculative ?? 4, 8);
+  // Suivi de progression (écran de chargement) : sous-étapes relatives à base.
+  const base = opts.progressBase ?? 0;
+  const sub = (i: number) => {
+    if (opts.progressKey) setProgressStep(opts.progressKey, base + i);
+  };
+  const onPhase = (phase: "plan" | "air" | "verify") => {
+    // plan/air → étape « calcul », verify → étape « vérification ».
+    sub(phase === "verify" ? 2 : 1);
+  };
+
+  const speculative = opts.speculative ?? 1;
+  if (speculative > 1) {
+    // Essais SPÉCULATIFS en parallèle (avec deadline optionnelle) : on garde
+    // la première paire de l'ordre des essais qui réussit — même résultat que
+    // le séquentiel, en un temps borné par la deadline si elle est fournie.
+    const deadline = opts.deadlineMs != null ? Date.now() + opts.deadlineMs : undefined;
+    const n = Math.min(speculative, 8);
     const pairs: Array<{ attempt: number; origin: (typeof env.cache.cities)[number]; dest: (typeof env.cache.cities)[number]; allowAir: boolean }> = [];
     for (let attempt = 0; attempt < n; attempt++) {
       const pair = selectAdHocPair(env.cache.cities, seedKey, env.filter, env.minPop, attempt, {
@@ -151,19 +174,24 @@ export async function generateAdHocRoute(
       });
       if (pair) pairs.push({ attempt, ...pair });
     }
-    const settled = await Promise.race([
-      Promise.allSettled(
-        pairs.map((p) =>
-          planPair(env, p.origin, p.dest, p.allowAir, {
-            callTimeoutMs: opts.callTimeoutMs,
-            deadline,
-          }).then((planned) => (planned ? { p, planned } : null)),
-        ),
+    sub(0); // choix de la paire
+    const allSettled = Promise.allSettled(
+      pairs.map((p) =>
+        planPair(env, p.origin, p.dest, p.allowAir, {
+          callTimeoutMs: opts.callTimeoutMs,
+          deadline,
+          onPhase,
+        }).then((planned) => (planned ? { p, planned } : null)),
       ),
-      // Garde-fou dur : même si un routeur factice ignore le timeout, on rend
-      // la main à la deadline (+petite marge).
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), opts.deadlineMs! + 250)),
-    ]);
+    );
+    const settled = deadline
+      ? await Promise.race([
+          allSettled,
+          // Garde-fou dur : même si un routeur ignore le timeout, on rend la
+          // main à la deadline (+petite marge).
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), opts.deadlineMs! + 250)),
+        ])
+      : await allSettled;
     if (settled === null) return null;
     const ok = settled
       .map((r, i) => (r.status === "fulfilled" && r.value ? { attempt: pairs[i]!.attempt, value: r.value } : null))
@@ -176,6 +204,7 @@ export async function generateAdHocRoute(
 
   // 1) Paires déterministes (seed), vérifiées une à une (comme le quotidien).
   for (let attempt = 0; attempt < 8; attempt++) {
+    sub(0); // choix de la paire
     const pair = selectAdHocPair(
       env.cache.cities,
       seedKey,
@@ -186,13 +215,14 @@ export async function generateAdHocRoute(
     );
     if (!pair) break;
     try {
-      const planned = await planPair(env, pair.origin, pair.dest, pair.allowAir);
+      const planned = await planPair(env, pair.origin, pair.dest, pair.allowAir, { onPhase });
       if (planned) return toStoredRoute(slot, pair, planned);
     } catch {
       // paire sans itinéraire : on essaie la suivante
     }
   }
   // 2) Repli : tirage aléatoire (toujours paramétré par le filtre du périmètre).
+  sub(0);
   const rand = Math.random;
   const origins = env.cache.cities.filter((c) => env.filter.origin(c) && isRef(c.id));
   const dests = env.cache.cities.filter(
@@ -210,7 +240,7 @@ export async function generateAdHocRoute(
     const km = haversineKm(origin.lat, origin.lng, dest.lat, dest.lng);
     if (km < minKm || km > maxKm) continue;
     try {
-      const planned = await planPair(env, origin, dest, allowAir);
+      const planned = await planPair(env, origin, dest, allowAir, { onPhase });
       if (planned) {
         return {
           routeIndex: slot,
@@ -267,18 +297,40 @@ async function fillAdHocRoutes(matchId: string, upTo: number): Promise<void> {
   };
   const env = await buildGenEnv(config, match.seed);
   const target = Math.min(upTo, config.rounds);
+  const missingSlots: number[] = [];
   for (let slot = 1; slot <= target; slot++) {
     const stored = await storedRoutesOf(matchId);
-    if (stored.some((r) => r.routeIndex === slot)) continue;
-    env.exclude = new Set(stored.map((r) => r.originCityId + ">" + r.destCityId));
-    try {
-      const route = await generateAdHocRoute(env, slot);
-      if (route) await appendRoute(matchId, route);
-    } catch (err) {
-      // Une route qui échoue ne bloque pas les suivantes (repli : la manche
-      // sera regénérée à la demande via ensureAdHocRoutesUpTo).
-      console.error("match " + matchId + " : génération arrière-plan route " + slot + " :", err);
+    if (!stored.some((r) => r.routeIndex === slot)) missingSlots.push(slot);
+  }
+  if (missingSlots.length === 0) return;
+  // Progression « fill » : 3 étapes par itinéraire manquant (choix / calcul / vérif).
+  const steps: string[] = [];
+  for (const slot of missingSlots) {
+    for (const s of ROUTE_SUBSTEPS) steps.push(`Itinéraire ${slot}/${config.rounds} — ${s}`);
+  }
+  beginProgress(matchId, "fill", steps);
+  let stepBase = 0;
+  try {
+    for (const slot of missingSlots) {
+      const stored = await storedRoutesOf(matchId);
+      env.exclude = new Set(stored.map((r) => r.originCityId + ">" + r.destCityId));
+      try {
+        const route = await generateAdHocRoute(env, slot, {
+          progressKey: matchId,
+          progressBase: stepBase,
+        });
+        if (route) await appendRoute(matchId, route);
+      } catch (err) {
+        // Une route qui échoue ne bloque pas les suivantes (repli : la manche
+        // sera regénérée à la demande via ensureAdHocRoutesUpTo).
+        console.error("match " + matchId + " : génération arrière-plan route " + slot + " :", err);
+      }
+      stepBase += ROUTE_SUBSTEPS.length;
+      setProgressStep(matchId, stepBase);
     }
+    finishProgress(matchId);
+  } catch (err) {
+    failProgress(matchId, (err as Error).message);
   }
 }
 

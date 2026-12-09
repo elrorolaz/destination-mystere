@@ -154,6 +154,11 @@ vi.mock("../src/lib/db.ts", () => ({
 
 import { createAdHocMatch } from "../src/server/ad-hoc-match.ts";
 import { setAdHocRouterOverride } from "../src/server/ad-hoc-fill.ts";
+import {
+  buildProgressPayload,
+  createProgressKey,
+  getProgress,
+} from "../src/server/generation-progress.ts";
 import type { StoredAdHocRoute } from "../src/server/game-service.ts";
 
 for (const c of h.cities) c.geohash = encodeGeohash(c.lat, c.lng, 7);
@@ -181,18 +186,10 @@ class SlowFakeRouter implements Router {
   }
 }
 
-/** Faux routeur qui ne répond JAMAIS (respecte le timeout demandé, puis échoue). */
-class HangingRouter implements Router {
-  readonly name = "hanging";
-  async plan(
-    _from: TransitEndpoint,
-    _to: TransitEndpoint,
-    _timeIso: string,
-    _numItineraries?: number,
-    timeoutMs?: number,
-  ): Promise<RouterItinerary[]> {
-    // Simule un AbortController : on « rend la main » au timeout demandé.
-    await new Promise((r) => setTimeout(r, Math.min(timeoutMs ?? 30_000, 30_000)));
+/** Faux routeur indisponible : aucune réponse (échec immédiat). */
+class DownRouter implements Router {
+  readonly name = "down";
+  async plan(): Promise<RouterItinerary[]> {
     return [];
   }
 }
@@ -245,6 +242,15 @@ describe("matchs à la demande — génération progressive (route 1 < 7 s)", ()
         // CRITÈRE : le premier trajet charge en moins de 7 secondes.
         expect(elapsed).toBeLessThan(SEVEN_SECONDS);
 
+        // Suivi de progression : la phase « create » est terminée (4 étapes),
+        // et le payload exposé au client connaît le match (rounds, routes prêtes).
+        const createProg = getProgress(createProgressKey(guest));
+        expect(createProg?.done).toBe(true);
+        expect(createProg?.totalSteps).toBe(4);
+        const payload = await buildProgressPayload(guest);
+        expect(payload.rounds).toBe(config.rounds);
+        expect(payload.routesReady).toBeGreaterThanOrEqual(1);
+
         // Génération progressive : à la réponse, les manches 2..N ne sont PAS
         // encore stockées (une génération synchrone les aurait toutes attendues).
         const storedAtReturn = (matchOf(guest).routes as StoredAdHocRoute[]).length;
@@ -269,23 +275,18 @@ describe("matchs à la demande — génération progressive (route 1 < 7 s)", ()
   }
 
   it(
-    "routeur indisponible : repli sur le fixture, la 1ʳᵉ manche répond toujours en < 7 s",
+    "routeur indisponible : PAS de repli sur un itinéraire figé → erreur 503 explicite",
     { timeout: 30_000 },
     async () => {
-      setAdHocRouterOverride(new HangingRouter());
+      setAdHocRouterOverride(new DownRouter());
       const config: OnDemandConfig = { scope: "europe", difficulty: "normal", rounds: 3, showDistance: true };
-      const t0 = performance.now();
-      const state = await createAdHocMatch("guest-hanging", config, { router: new HangingRouter() });
-      const elapsed = performance.now() - t0;
-
-      // Malgré un routeur qui ne répond jamais, la réponse arrive < 7 s.
-      expect(elapsed).toBeLessThan(SEVEN_SECONDS);
-      expect(state.routeIndex).toBe(1);
-      expect(state.routeCount).toBe(3);
-      expect(state.origin).toBeTruthy();
-      expect(state.totalDurationMin).toBeGreaterThan(0);
-      // Le repli est le fixture figé (Reims → Vienne/Wien).
-      expect(state.origin!.name).toBe("Reims");
+      // On préfère une attente longue (avec écran de progression) à un trajet
+      // figé sans intérêt : si tout échoue, on renvoie une erreur claire.
+      await expect(
+        createAdHocMatch("guest-down", config, { router: new DownRouter() }),
+      ).rejects.toThrow("Impossible de générer un itinéraire 1");
+      // Aucun match créé : rien de figé n'a été servi.
+      expect(h.matches.find((m) => m.guestKey === "guest-down")).toBeUndefined();
     },
   );
 });

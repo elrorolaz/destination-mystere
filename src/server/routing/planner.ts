@@ -63,6 +63,8 @@ export interface PlanOptions {
   callTimeoutMs?: number;
   /** Deadline global de la planification (epoch ms) : dépassée → erreur « délai dépassé ». */
   deadline?: number;
+  /** Callback de phase pour l'affichage de progression (UX écran de chargement). */
+  onPhase?: (phase: "plan" | "air" | "verify") => void;
 }
 
 export interface PlannedJourney {
@@ -302,22 +304,26 @@ export async function planJourney(
       totalDurationMin: rawSegments.reduce((a, s) => a + s.durationMin, 0),
       segments: rawSegments,
     };
-    const verified =
-      opts.verify === false
-        ? Promise.resolve({ ok: true, reasons: [] } as VerificationReport)
-        : // Le plan direct origine→destination est réutilisé pour le contrôle
-          // d'optimalité : un appel routeur de moins par paire essayée.
-          verifyJourney(journey, { origin, dest }, router, timeIso, airports, {
-            directItineraries: direct,
-            callTimeoutMs: opts.callTimeoutMs,
-            deadline,
-          });
+    let verified: Promise<VerificationReport>;
+    if (opts.verify === false) {
+      verified = Promise.resolve({ ok: true, reasons: [] } as VerificationReport);
+    } else {
+      opts.onPhase?.("verify");
+      // Le plan direct origine→destination est réutilisé pour le contrôle
+      // d'optimalité : un appel routeur de moins par paire essayée.
+      verified = verifyJourney(journey, { origin, dest }, router, timeIso, airports, {
+        directItineraries: direct,
+        callTimeoutMs: opts.callTimeoutMs,
+        deadline,
+      });
+    }
     return { journey, verified };
   };
 
   // --- Candidat A : direct porte-à-porte (réel, GTFS).
   // Un itinéraire SANS leg ne décrit aucun trajet : écarté d'emblée (sinon il
   // pouvait être retenu et produire un journey vide / une navette depuis [0,0]).
+  opts.onPhase?.("plan");
   const direct = (await router.plan(origin, dest, timeIso, numItineraries, callTimeout())).filter(
     (it) => it.legs.length > 0,
   );
@@ -337,6 +343,7 @@ export async function planJourney(
   const km = haversineKm(origin.lat, origin.lng, dest.lat, dest.lng);
   const sameCountry = Boolean(origin.country && dest.country && origin.country === dest.country);
   if (allowAir && km >= minAirKm && !sameCountry && airports.length > 0) {
+    opts.onPhase?.("air");
     const fromA = majorAirportFor(origin, airports, originAirportKm);
     const toA = majorAirportFor(dest, airports, destAirportKm);
     if (fromA && toA && fromA.iata !== toA.iata) {

@@ -1172,6 +1172,76 @@ a {
   }
 }
 
+/* Barre DÉTERMINÉE (progression connue, servie par /api/match/progress). */
+.dm-progress-determinate {
+  width: 0;
+  animation: none;
+  transform: none;
+  transition: width 0.4s ease;
+}
+
+/* Étape courante + ETA sous la barre. */
+.dm-loading-step {
+  margin: 0.6rem 0 0;
+  color: var(--dm-foam);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.dm-loading-eta {
+  color: var(--dm-mist);
+  font-weight: 400;
+  font-size: 0.8rem;
+}
+
+/* Colonne verticale : carte de chargement + panneau fun facts en dessous. */
+.dm-loading-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.9rem;
+  max-width: 26rem;
+}
+
+/* Panneau « Le saviez-vous ? » : fun facts / citations qui défilent. */
+.dm-funfacts {
+  width: 100%;
+  background: var(--dm-night-2);
+  border: 1px solid var(--dm-border);
+  border-radius: 12px;
+  padding: 0.7rem 1rem;
+  text-align: center;
+}
+
+.dm-funfacts-label {
+  margin: 0 0 0.3rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dm-gold);
+}
+
+.dm-funfacts-text {
+  margin: 0;
+  color: var(--dm-mist);
+  font-size: 0.85rem;
+  font-style: italic;
+  min-height: 2.4em;
+  animation: dm-fact-in 0.5s ease;
+}
+
+@keyframes dm-fact-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 /* ---------- Modales (accueil du jeu, nouvel indice) ---------- */
 
 .dm-modal-backdrop {

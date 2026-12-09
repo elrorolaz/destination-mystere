@@ -24,6 +24,7 @@ import type { PublicChallengeState, SegmentTrace } from "@/lib/game-types";
 import { formatDuration } from "@/lib/format/duration";
 import { formatDestTier } from "@/lib/format/difficulty";
 import type { OnDemandConfig } from "@/lib/on-demand";
+import type { GenerationProgress } from "@/lib/generation-progress";
 import GameMap from "@/components/map/GameMap";
 import {
   getStoredMapTheme,
@@ -58,6 +59,11 @@ export default function GameScreen({
   const [busy, setBusy] = useState(false);
   // Génération de nouveaux itinéraires (🎲 reroll dev) : là seulement, overlay.
   const [generating, setGenerating] = useState(false);
+  // Génération en cours (création du match à la demande, ou itinéraire suivant
+  // pas encore généré) : overlay AVEC progression (étapes, %, ETA) servie par
+  // GET /api/match/progress, pollée pendant l'attente.
+  const [genLoading, setGenLoading] = useState(false);
+  const [genProgress, setGenProgress] = useState<GenerationProgress | null>(null);
   // Panneau de résultat de la manche masqué (croix ✕ ou clic sur la carte)
   // pour voir l'itinéraire tracé.
   const [endHidden, setEndHidden] = useState(false);
@@ -128,9 +134,31 @@ export default function GameScreen({
     return fetch("/api/challenge");
   }, [adhoc, tutorial, onDemandConfig]);
 
+  // Polling de la progression de génération (uniquement en match à la demande)
+  // pendant qu'un écran de chargement avec progression est affiché.
+  useEffect(() => {
+    if (!genLoading || !adhoc) return;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const res = await fetch("/api/match/progress");
+        if (res.ok && !cancelled) setGenProgress((await res.json()) as GenerationProgress);
+      } catch {
+        // Le polling est best-effort : sans réponse, l'overlay reste indéterminé.
+      }
+    };
+    void tick();
+    const id = setInterval(() => void tick(), 800);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [genLoading, adhoc]);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      if (adhoc) setGenLoading(true); // création du match : la route 1 est calculée
       try {
         const res = await loadState();
         const json: unknown = await res.json();
@@ -152,12 +180,14 @@ export default function GameScreen({
         }
       } catch {
         if (!cancelled) setError("Connexion impossible. Recharger la page.");
+      } finally {
+        if (!cancelled) setGenLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [loadState, loadTraces]);
+  }, [loadState, loadTraces, adhoc]);
 
   const handleGuess = useCallback(
     async (lat: number, lng: number) => {
@@ -208,6 +238,10 @@ export default function GameScreen({
       return;
     }
     setBusy(true);
+    // Match à la demande : l'itinéraire suivant peut ne pas être encore généré
+    // (calcul en arrière-plan) → on remet l'écran de chargement AVEC sa
+    // progression pendant l'appel.
+    if (adhoc) setGenLoading(true);
     try {
       const res = await fetch(adhoc ? "/api/match/next" : "/api/route/next", { method: "POST" });
       const json: unknown = await res.json();
@@ -233,6 +267,7 @@ export default function GameScreen({
       setTimeout(() => setError(null), 2500);
     } finally {
       setBusy(false);
+      setGenLoading(false);
     }
   }, [busy, state, loadTraces, adhoc]);
 
@@ -346,7 +381,10 @@ export default function GameScreen({
           {error ? (
             <div className="dm-map-msg">{error}</div>
           ) : (
-            <LoadingOverlay title="Chargement du défi du jour…" />
+            <LoadingOverlay
+              title={adhoc ? "Génération de votre partie…" : "Chargement du défi du jour…"}
+              progress={adhoc ? genProgress : null}
+            />
           )}
         </div>
       </div>
@@ -569,6 +607,17 @@ export default function GameScreen({
         <LoadingOverlay
           title="🎲 Génération de nouveaux itinéraires…"
           sub="Le serveur calcule les 3 itinéraires du jour ; la partie reprendra ensuite."
+        />
+      ) : null}
+
+      {/* Écran de chargement AVEC progression quand l'itinéraire suivant d'un
+          match à la demande n'est pas encore généré (POST /api/match/next en
+          attente de génération côté serveur). */}
+      {genLoading && state ? (
+        <LoadingOverlay
+          title={`Génération de l'itinéraire ${state.routeIndex + 1}/${state.routeCount}…`}
+          sub="Cet itinéraire est encore en cours de calcul ; la manche démarrera dès qu'il sera prêt."
+          progress={genProgress}
         />
       ) : null}
 

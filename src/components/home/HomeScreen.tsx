@@ -144,7 +144,7 @@ export default function HomeScreen() {
             <p className="dm-mode-tag">Tutoriel</p>
             <h2 id="dm-tuto-title">Comment jouer ?</h2>
             <p className="dm-mode-desc">
-              Découvre les règles en jouant une partie d'essai !
+              Découvre les règles en jouant une partie d&apos;essai !
             </p>
             <Link className="dm-btn dm-mode-cta" href="/jouer?tutoriel=1">
               📖 Lancer le tutoriel
