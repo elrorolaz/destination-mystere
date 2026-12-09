@@ -282,3 +282,82 @@ describe("vérification par leg (correction M2 : horaires réels + correspondanc
     expect(report.reasons.some((r) => r.includes("aéroport inconnu"))).toBe(true);
   });
 });
+
+describe("verifyJourney — existence de la LIGNE, pas de l'horaire exact", () => {
+  // 12:00 Europe/Paris en hiver = 11:00Z : horaire de référence du repli.
+  const MIDI_Z = "2026-11-23T11:00:00Z";
+
+  it("une ligne qui existe à un AUTRE horaire valide le leg (ex. TGV Massy TGV → Angers Saint-Laud)", async () => {
+    // Le routeur ne renvoie le TGV que à midi : pas à l'horaire du leg (07:00Z).
+    const massyAngers = new FakeRouter((from, to, timeIso) => {
+      if (timeIso !== MIDI_Z) return [];
+      return [
+        makeItin([
+          makeLeg("rail", from.name, to.name, {
+            lineOrCarrier: "TGV INOUI",
+            durationMin: 70,
+            fromCoord: [from.lat, from.lng],
+            toCoord: [to.lat, to.lng],
+          }),
+        ]),
+      ];
+    });
+    const j: Journey = {
+      totalDurationMin: 70,
+      segments: [
+        {
+          index: 1,
+          kind: "rail",
+          modeDetail: "TGV",
+          lineOrCarrier: "TGV INOUI",
+          durationMin: 70,
+          from: "Massy TGV",
+          to: "Angers Saint-Laud",
+          fromCoord: [48.7215, 2.2928],
+          toCoord: [47.4784, -0.5632],
+          startTime: "2026-11-23T07:35:00Z",
+        },
+      ],
+    };
+    const report = await verifyJourney(
+      j,
+      { origin: { name: "Massy TGV", lat: 48.7215, lng: 2.2928 }, dest: { name: "Angers Saint-Laud", lat: 47.4784, lng: -0.5632 } },
+      massyAngers,
+      "2026-11-23T07:00:00Z",
+      airports,
+    );
+    expect(report.reasons.filter((r) => r.includes("aucune ligne réelle"))).toEqual([]);
+    expect(report.ok).toBe(true);
+  });
+
+  it("une ligne qui n'existe à AUCUN horaire reste rejetée", async () => {
+    // Le routeur ne connaît la ligne à aucune heure (ni legTime, ni midi).
+    const empty = new FakeRouter(() => []);
+    const j = journeyParisReims();
+    const report = await verifyJourney(j, { origin: paris, dest: reims }, empty, "2026-11-23T07:00:00Z", airports, {
+      directItineraries: [],
+    });
+    expect(report.ok).toBe(false);
+    expect(report.reasons.some((r) => r.includes("aucune ligne réelle"))).toBe(true);
+  });
+
+  it("le repli midi n'est pas tenté si la ligne est trouvée à l'horaire du leg", async () => {
+    const seenTimes: (string | undefined)[] = [];
+    const router = new FakeRouter((from, to, timeIso) => {
+      seenTimes.push(timeIso);
+      return [
+        makeItin([
+          makeLeg("rail", from.name, to.name, {
+            lineOrCarrier: "TER",
+            durationMin: 60,
+            fromCoord: [from.lat, from.lng],
+            toCoord: [to.lat, to.lng],
+          }),
+        ]),
+      ];
+    });
+    const report = await verifyJourney(journeyParisReims(), { origin: paris, dest: reims }, router, "2026-11-23T07:00:00Z", airports);
+    expect(report.ok).toBe(true);
+    expect(seenTimes).not.toContain(MIDI_Z); // pas de second appel si trouvé à legTime
+  });
+});

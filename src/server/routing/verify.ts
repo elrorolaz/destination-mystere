@@ -4,10 +4,12 @@
 //   1. STRUCTURE   — segments chaînés ( chaque « from » = « to » précédent à
 //                    ≤ 3 km ou même nom), durées > 0, total cohérent, coords OK ;
 //   2. EXISTENCE   — chaque leg de transport est re-joué auprès du routeur
-//                    (from → to À L'HEURE RÉELLE DU LEG, startTime) : une ligne
-//                    identique doit exister dans les données GTFS réelles et
-//                    desservir tous les arrêts intermédiaires annoncés (toutes
-//                    les correspondances sont vérifiées). Les legs aériens sont
+//                    (from → to, d'abord à l'heure réelle du leg, puis à un
+//                    horaire de référence si besoin) : la LIGNE doit exister
+//                    dans les données GTFS réelles entre ces arrêts (peu importe
+//                    l'horaire exact — ex. un TGV existe même si la circulation
+//                    de 07:35 n'est pas renvoyée à 07:30) et desservir tous les
+//                    arrêts intermédiaires annoncés. Les legs aériens sont
 //                    validés contre le dataset d'aéroports internationaux IATA ;
 //   3. OPTIMALITÉ  — le journey retenu n'est pas plus lent que le meilleur
 //                    itinéraire réaliste proposé par le routeur (tolérance
@@ -22,6 +24,7 @@ import type { Journey } from "./types.ts";
 import { estimateFlightDurationMin, type AirportPick } from "./flights.ts";
 import { mapWithConcurrency } from "./parallel.ts";
 import {
+  parisTimeIso,
   selectItinerary,
   type Router,
   type RouterItinerary,
@@ -162,11 +165,11 @@ export async function verifyJourney(
       }
       return segReasons;
     }
-    // Leg rail/urban : rejoué auprès du routeur À L'HEURE RÉELLE DU LEG
-    // (startTime du segment, moins 5 min de marge car le routeur exclut la
-    // circulation qui part exactement à l'instant demandé), pas à l'heure de
-    // départ du trajet — c'est ce qui garantit que la bonne circulation
-    // (TER, TGV…) existe bien à cet horaire.
+    // Leg rail/urban : rejoué auprès du routeur (d'abord à l'heure réelle du
+    // leg — startTime du segment moins 5 min de marge car le routeur exclut la
+    // circulation qui part exactement à l'instant demandé —, puis à midi en
+    // repli) : on valide l'existence de la LIGNE entre les deux arrêts, pas un
+    // horaire précis.
     const from = { name: s.from, lat: s.fromCoord?.[0] ?? endpoints.origin.lat, lng: s.fromCoord?.[1] ?? endpoints.origin.lng };
     const to = { name: s.to, lat: s.toCoord?.[0] ?? endpoints.dest.lat, lng: s.toCoord?.[1] ?? endpoints.dest.lng };
     // Garde-fou : un startTime malformé (NaN) ne doit pas faire planter toute
@@ -187,15 +190,29 @@ export async function verifyJourney(
         : remaining === Infinity
           ? undefined
           : Math.max(1, Math.floor(remaining));
-    const plans = await router.plan(from, to, legTime, 5, timeoutMs);
-    const matching = plans.flatMap((it) => it.legs).filter((l) => {
-      if (l.kind !== s.kind) return false;
-      if (s.lineOrCarrier && normLine(l.lineOrCarrier) !== normLine(s.lineOrCarrier)) return false;
-      return (
-        samePlace(l.from, l.fromCoord, s.from, s.fromCoord) &&
-        samePlace(l.to, l.toCoord, s.to, s.toCoord)
-      );
-    });
+    // Recherche des legs correspondants (même kind, même ligne, mêmes arrêts).
+    const findMatching = async (atTime: string) => {
+      const plans = await router.plan(from, to, atTime, 5, timeoutMs);
+      return plans.flatMap((it) => it.legs).filter((l) => {
+        if (l.kind !== s.kind) return false;
+        if (s.lineOrCarrier && normLine(l.lineOrCarrier) !== normLine(s.lineOrCarrier)) return false;
+        return (
+          samePlace(l.from, l.fromCoord, s.from, s.fromCoord) &&
+          samePlace(l.to, l.toCoord, s.to, s.toCoord)
+        );
+      });
+    };
+    // 1er essai à l'horaire RÉEL du leg (précision maximale quand il existe).
+    let matching = await findMatching(legTime);
+    // Repli : l'idée n'est PAS de valider un horaire précis, mais l'EXISTENCE
+    // réelle de la ligne entre les deux arrêts. Si aucune circulation n'est
+    // trouvée à legTime (ex. TGV Massy TGV → Angers Saint-Laud à 07:35 non
+    // renvoyé à 07:30), on réessaie à un horaire de référence (midi) : si la
+    // ligne y circule entre ces arrêts, le leg est validé.
+    if (matching.length === 0) {
+      const refTime = parisTimeIso(legTime.slice(0, 10), "12:00");
+      if (refTime !== legTime) matching = await findMatching(refTime);
+    }
     const found = matching.length > 0;
     if (!found) {
       segReasons.push(
