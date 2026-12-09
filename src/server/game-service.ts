@@ -493,7 +493,11 @@ async function stateFor(guestKey: string): Promise<PublicChallengeState> {
 export async function getActiveAdHocSession(guestKey: string) {
   return db.gameSession.findFirst({
     where: { guestKey, mode: "ON_DEMAND", status: "ACTIVE" },
-    orderBy: { startedAt: "desc" },
+    // Ordre DÉTERMINISTE : startedAt peut être identique (deux créations dans
+    // la même milliseconde) — le tie-break sur l'id évite que la session
+    // « active » bascule d'une requête à l'autre (bug « itinéraire changé en
+    // cours de partie » quand deux sessions ACTIVE coexistaient).
+    orderBy: [{ startedAt: "desc" }, { id: "desc" }],
     include: { adHocMatch: true },
   });
 }

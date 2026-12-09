@@ -406,12 +406,22 @@ export class TransitousRouter implements Router {
       const json = (await res.json()) as MotisResponse;
       return (json.itineraries ?? []).map(normalizeItinerary);
     } catch (err) {
-      // Timeout (AbortError) ou réseau injoignable : on logue pour diagnostiquer
-      // les 503 « dès la première tentative » (toutes les paires échouent).
-      console.error(
-        "transitous plan a échoué (" + from.name + " → " + to.name + ") :",
-        (err as Error).message,
-      );
+      // « This operation was aborted » = NOTRE AbortController a annulé le
+      // fetch après le timeout (20 s par défaut, moins si une deadline borne
+      // la génération) : l'API n'a pas répondu à temps pour cet appel.
+      if (controller.signal.aborted) {
+        console.error(
+          "transitous plan : timeout après " + (timeoutMs ?? this.defaultTimeoutMs) + " ms, requête abandonnée (" +
+            from.name + " → " + to.name + ") — API lente ou injoignable",
+        );
+      } else {
+        // Réseau injoignable (DNS, TLS…) : on logue pour diagnostiquer les
+        // 503 « dès la première tentative » (toutes les paires échouent).
+        console.error(
+          "transitous plan a échoué (" + from.name + " → " + to.name + ") :",
+          (err as Error).message,
+        );
+      }
       return [];
     } finally {
       clearTimeout(timer);

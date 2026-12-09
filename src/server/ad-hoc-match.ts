@@ -46,6 +46,28 @@ const MAX_CREATIONS_PER_DAY = 10;
 const creationsByGuest = new Map<string, { day: string; count: number }>();
 
 /**
+ * Mutex par invité : sérialise les créations de match. Sans lui, deux
+ * POST /api/match concurrents (double onglet, double-clic, double montage)
+ * lisent tous deux « aucun match actif » et créent DEUX sessions ACTIVE avec
+ * deux matchs différents → la session « active » bascule d'une requête à
+ * l'autre et l'itinéraire affiché change en cours de partie.
+ */
+const createLocks = new Map<string, Promise<unknown>>();
+
+function withGuestLock<T>(guestKey: string, fn: () => Promise<T>): Promise<T> {
+  const prev = createLocks.get(guestKey) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  createLocks.set(
+    guestKey,
+    next.then(
+      () => {},
+      () => {},
+    ),
+  );
+  return next;
+}
+
+/**
  * Supprime un match à la demande actif (session, manches, propositions, match).
  * Idempotent : deleteMany ne lève PAS « No record was found for a delete. »
  * (P2025) si la session a déjà été supprimée entre-temps — deux POST /api/match
@@ -146,6 +168,14 @@ async function startAdHocSession(
   await db.routeSession.create({
     data: { sessionId: session.id, routeIndex: 1, status: "ACTIVE" },
   });
+  // Balayage défensif : une création concurrente a pu créer une autre session
+  // ACTIVE entre-temps (double POST) — on ne garde que la nouvelle, sinon
+  // getActiveAdHocSession pourrait renvoyer l'ancienne (itinéraire différent).
+  const others = await db.gameSession.findMany({
+    where: { guestKey, mode: "ON_DEMAND", status: "ACTIVE", id: { not: session.id } },
+    select: { id: true, adHocMatchId: true },
+  });
+  for (const o of others) await deleteAdHocSession(o.id, o.adHocMatchId);
   return { state: await getAdHocPublicState(guestKey), matchId: match.id };
 }
 
@@ -159,61 +189,64 @@ export async function createAdHocMatch(
   config: OnDemandConfig,
   opts: { fresh?: boolean; router?: Router } = {},
 ): Promise<PublicChallengeState> {
-  const existing = await getActiveAdHocSession(guestKey);
-  const sameConfig =
-    existing?.adHocMatch &&
-    existing.adHocMatch.scope === config.scope &&
-    existing.adHocMatch.difficulty === config.difficulty &&
-    existing.adHocMatch.rounds === config.rounds &&
-    existing.adHocMatch.showDistance === config.showDistance;
-  if (existing && sameConfig && !opts.fresh) {
-    return getAdHocPublicState(guestKey);
-  }
+  // Sérialisé par invité : une seule création à la fois (voir withGuestLock).
+  return withGuestLock(guestKey, async () => {
+    const existing = await getActiveAdHocSession(guestKey);
+    const sameConfig =
+      existing?.adHocMatch &&
+      existing.adHocMatch.scope === config.scope &&
+      existing.adHocMatch.difficulty === config.difficulty &&
+      existing.adHocMatch.rounds === config.rounds &&
+      existing.adHocMatch.showDistance === config.showDistance;
+    if (existing && sameConfig && !opts.fresh) {
+      return getAdHocPublicState(guestKey);
+    }
 
-  // Rate limiting : max MAX_CREATIONS_PER_DAY créations par jour et par invité.
-  const day = parisDateKey();
-  const rec = creationsByGuest.get(guestKey) ?? { day, count: 0 };
-  if (rec.day !== day) {
-    rec.day = day;
-    rec.count = 0;
-  }
-  if (rec.count >= MAX_CREATIONS_PER_DAY) {
-    throw new GameError(
-      "Trop de parties à la demande aujourd'hui — revenez demain !",
-      429,
-    );
-  }
-  rec.count++;
-  creationsByGuest.set(guestKey, rec);
+    // Rate limiting : max MAX_CREATIONS_PER_DAY créations par jour et par invité.
+    const day = parisDateKey();
+    const rec = creationsByGuest.get(guestKey) ?? { day, count: 0 };
+    if (rec.day !== day) {
+      rec.day = day;
+      rec.count = 0;
+    }
+    if (rec.count >= MAX_CREATIONS_PER_DAY) {
+      throw new GameError(
+        "Trop de parties à la demande aujourd'hui — revenez demain !",
+        429,
+      );
+    }
+    rec.count++;
+    creationsByGuest.set(guestKey, rec);
 
-  // Génération PROGRESSIVE : seule la route 1 est calculée maintenant ; les
-  // routes 2..N sont générées en arrière-plan pendant la manche 1
-  // (kickAdHocFill) et stockées au fur et à mesure dans AdHocMatch.routes.
-  // La génération de la route 1 a lieu AVANT de supprimer l'ancien match :
-  // si elle échoue, l'erreur est renvoyée mais le match en cours est CONSERVÉ.
-  // Suivi de progression pour l'écran de chargement (GET /api/match/progress).
-  const progressKey = createProgressKey(guestKey);
-  beginProgress(progressKey, "create", ["Préparation des données", ...ROUTE_SUBSTEPS]);
-  let first: { route: StoredAdHocRoute; seed: string };
-  try {
-    first = await generateFirstAdHocRoute(config, { ...opts, progressKey });
-    finishProgress(progressKey);
-  } catch (err) {
-    failProgress(progressKey, (err as Error).message);
-    throw err;
-  }
-  const { route, seed } = first;
-  if (existing) await deleteAdHocSession(existing.id, existing.adHocMatchId);
-  const { state, matchId } = await startAdHocSession(guestKey, {
-    scope: config.scope,
-    difficulty: config.difficulty,
-    rounds: config.rounds,
-    showDistance: config.showDistance,
-    seed,
-    routes: [route],
+    // Génération PROGRESSIVE : seule la route 1 est calculée maintenant ; les
+    // routes 2..N sont générées en arrière-plan pendant la manche 1
+    // (kickAdHocFill) et stockées au fur et à mesure dans AdHocMatch.routes.
+    // La génération de la route 1 a lieu AVANT de supprimer l'ancien match :
+    // si elle échoue, l'erreur est renvoyée mais le match en cours est CONSERVÉ.
+    // Suivi de progression pour l'écran de chargement (GET /api/match/progress).
+    const progressKey = createProgressKey(guestKey);
+    beginProgress(progressKey, "create", ["Préparation des données", ...ROUTE_SUBSTEPS]);
+    let first: { route: StoredAdHocRoute; seed: string };
+    try {
+      first = await generateFirstAdHocRoute(config, { ...opts, progressKey });
+      finishProgress(progressKey);
+    } catch (err) {
+      failProgress(progressKey, (err as Error).message);
+      throw err;
+    }
+    const { route, seed } = first;
+    if (existing) await deleteAdHocSession(existing.id, existing.adHocMatchId);
+    const { state, matchId } = await startAdHocSession(guestKey, {
+      scope: config.scope,
+      difficulty: config.difficulty,
+      rounds: config.rounds,
+      showDistance: config.showDistance,
+      seed,
+      routes: [route],
+    });
+    kickAdHocFill(matchId);
+    return state;
   });
-  kickAdHocFill(matchId);
-  return state;
 }
 
 /**
@@ -222,28 +255,30 @@ export async function createAdHocMatch(
  * comment jouer. Rejouable : reprendre si un tutoriel est déjà actif.
  */
 export async function createTutorialMatch(guestKey: string): Promise<PublicChallengeState> {
-  const existing = await getActiveAdHocSession(guestKey);
-  if (existing?.adHocMatch?.scope === "tutorial") {
-    return getAdHocPublicState(guestKey);
-  }
-  if (existing) await deleteAdHocSession(existing.id, existing.adHocMatchId);
-  const fixture = await loadFixtureJourney();
-  if (!fixture) throw new GameError("Tutoriel indisponible pour le moment", 503);
-  const { state } = await startAdHocSession(guestKey, {
-    scope: "tutorial",
-    difficulty: "normal",
-    rounds: 1,
-    showDistance: true,
-    seed: "tutorial",
-    routes: [
-      {
-        routeIndex: 1,
-        originCityId: fixture.originCityId,
-        destCityId: fixture.destCityId,
-        journey: fixture.journey,
-        totalDurationMin: fixture.journey.totalDurationMin,
-      },
-    ],
+  return withGuestLock(guestKey, async () => {
+    const existing = await getActiveAdHocSession(guestKey);
+    if (existing?.adHocMatch?.scope === "tutorial") {
+      return getAdHocPublicState(guestKey);
+    }
+    if (existing) await deleteAdHocSession(existing.id, existing.adHocMatchId);
+    const fixture = await loadFixtureJourney();
+    if (!fixture) throw new GameError("Tutoriel indisponible pour le moment", 503);
+    const { state } = await startAdHocSession(guestKey, {
+      scope: "tutorial",
+      difficulty: "normal",
+      rounds: 1,
+      showDistance: true,
+      seed: "tutorial",
+      routes: [
+        {
+          routeIndex: 1,
+          originCityId: fixture.originCityId,
+          destCityId: fixture.destCityId,
+          journey: fixture.journey,
+          totalDurationMin: fixture.journey.totalDurationMin,
+        },
+      ],
+    });
+    return state;
   });
-  return state;
 }

@@ -95,15 +95,38 @@ vi.mock("../src/lib/db.ts", () => ({
       },
     },
     gameSession: {
-      findFirst: async ({ where, include }: { where: Record<string, unknown>; include?: { adHocMatch?: boolean } }) => {
-        const s = h.sessions
-          .filter((x) => x.guestKey === where.guestKey && x.mode === where.mode && x.status === where.status)
-          .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())[0];
+      findFirst: async ({ where, include, orderBy }: { where: Record<string, unknown>; include?: { adHocMatch?: boolean }; orderBy?: unknown }) => {
+        const list = h.sessions.filter(
+          (x) => x.guestKey === where.guestKey && x.mode === where.mode && x.status === where.status,
+        );
+        const orders = Array.isArray(orderBy) ? orderBy : orderBy ? [orderBy] : [];
+        for (const o of [...orders].reverse() as Array<Record<string, string>>) {
+          for (const [k, dir] of Object.entries(o)) {
+            list.sort((a, b) => {
+              const av = (a as unknown as Record<string, unknown>)[k];
+              const bv = (b as unknown as Record<string, unknown>)[k];
+              const cmp =
+                av instanceof Date && bv instanceof Date
+                  ? av.getTime() - bv.getTime()
+                  : String(av).localeCompare(String(bv));
+              return dir === "desc" ? -cmp : cmp;
+            });
+          }
+        }
+        const s = list[0];
         if (!s) return null;
         return include?.adHocMatch
           ? { ...s, adHocMatch: h.matches.find((m) => m.id === s.adHocMatchId) ?? null }
           : s;
       },
+      findMany: async ({ where }: { where: Record<string, unknown> & { id?: { not?: string } } }) =>
+        h.sessions.filter(
+          (x) =>
+            (!where.guestKey || x.guestKey === where.guestKey) &&
+            (!where.mode || x.mode === where.mode) &&
+            (!where.status || x.status === where.status) &&
+            (!where.id?.not || x.id !== where.id.not),
+        ),
       findUnique: async ({ where }: { where: { id: string } }) =>
         h.sessions.find((s) => s.id === where.id) ?? null,
       create: async ({ data }: { data: Record<string, unknown> }) => {
@@ -153,6 +176,7 @@ vi.mock("../src/lib/db.ts", () => ({
 }));
 
 import { createAdHocMatch } from "../src/server/ad-hoc-match.ts";
+import { getActiveAdHocSession } from "../src/server/game-service.ts";
 import { setAdHocRouterOverride } from "../src/server/ad-hoc-fill.ts";
 import {
   buildProgressPayload,
@@ -273,6 +297,37 @@ describe("matchs à la demande — génération progressive (route 1 < 7 s)", ()
       },
     );
   }
+
+  it(
+    "deux créations CONCURRENTES (double POST) → une seule session ACTIVE, lectures stables",
+    { timeout: 60_000 },
+    async () => {
+      setAdHocRouterOverride(new SlowFakeRouter());
+      const router = new SlowFakeRouter();
+      const cfgA: OnDemandConfig = { scope: "europe", difficulty: "easy", rounds: 3, showDistance: true };
+      const cfgB: OnDemandConfig = { scope: "france", difficulty: "normal", rounds: 4, showDistance: false };
+      // Double POST simultané (double onglet / double clic) : avant le mutex,
+      // les deux requêtes voyaient « aucun match » et créaient DEUX sessions
+      // ACTIVE → l'itinéraire affiché basculait d'une requête à l'autre.
+      const [s1, s2] = await Promise.all([
+        createAdHocMatch("guest-race", cfgA, { router }),
+        createAdHocMatch("guest-race", cfgB, { router }),
+      ]);
+      const active = h.sessions.filter(
+        (s) => s.guestKey === "guest-race" && s.mode === "ON_DEMAND" && s.status === "ACTIVE",
+      );
+      expect(active).toHaveLength(1);
+      // La session active est stable d'une lecture à l'autre.
+      const a = await getActiveAdHocSession("guest-race");
+      const b = await getActiveAdHocSession("guest-race");
+      expect(a?.id).toBe(b?.id);
+      expect(a?.id).toBe(active[0]!.id);
+      // La dernière création (cfgB) a gagné : s2 correspond à la session active.
+      expect(s2.date).toBe("adhoc:" + a!.adHocMatch!.id);
+      expect(s2.routeCount).toBe(4);
+      void s1;
+    },
+  );
 
   it(
     "routeur indisponible : PAS de repli sur un itinéraire figé → erreur 503 explicite",
