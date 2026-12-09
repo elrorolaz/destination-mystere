@@ -21,7 +21,10 @@ import type { JourneySegment } from "./types.ts";
 export const TRANSITOUS_BASE_URL = "https://api.transitous.org";
 /** Pénalité par correspondance dans le score de choix (minutes). */
 export const TRANSFER_PENALTY_MIN = 30;
-const REQUEST_TIMEOUT_MS = 20000;
+// PAS de timeout par défaut sur l'API transitous : une requête lente vaut
+// mieux qu'un abort à 20 s suivi d'un nouvel essai sur une autre paire (qui
+// remettait l'écran de chargement à zéro). Seul un timeout explicite
+// (paramètre de plan(), ou deadline de génération) peut annuler le fetch.
 /** Certains proxys bloquent le fetch Node sans User-Agent navigateur (403). */
 const BROWSER_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
@@ -371,7 +374,7 @@ export class TransitousRouter implements Router {
   private readonly geocodeCache = new Map<string, Promise<TransitEndpoint | null>>();
   constructor(
     private readonly baseUrl: string = TRANSITOUS_BASE_URL,
-    private readonly defaultTimeoutMs: number = REQUEST_TIMEOUT_MS,
+    private readonly defaultTimeoutMs?: number,
   ) {}
 
   async plan(
@@ -389,7 +392,9 @@ export class TransitousRouter implements Router {
       passengers: "0", // vélos non pris en compte
     });
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs ?? this.defaultTimeoutMs);
+    // Timeout UNIQUEMENT si demandé explicitement : pas de limite par défaut.
+    const timeout = timeoutMs ?? this.defaultTimeoutMs;
+    const timer = timeout != null ? setTimeout(() => controller.abort(), timeout) : null;
     try {
       const res = await fetch(this.baseUrl + "/api/v1/plan?" + params.toString(), {
         headers: { Accept: "application/json", "User-Agent": BROWSER_UA },
@@ -407,11 +412,11 @@ export class TransitousRouter implements Router {
       return (json.itineraries ?? []).map(normalizeItinerary);
     } catch (err) {
       // « This operation was aborted » = NOTRE AbortController a annulé le
-      // fetch après le timeout (20 s par défaut, moins si une deadline borne
-      // la génération) : l'API n'a pas répondu à temps pour cet appel.
+      // fetch après un timeout EXPLICITE (deadline de génération) : l'API n'a
+      // pas répondu à temps pour cet appel.
       if (controller.signal.aborted) {
         console.error(
-          "transitous plan : timeout après " + (timeoutMs ?? this.defaultTimeoutMs) + " ms, requête abandonnée (" +
+          "transitous plan : timeout après " + timeout + " ms, requête abandonnée (" +
             from.name + " → " + to.name + ") — API lente ou injoignable",
         );
       } else {
@@ -424,7 +429,7 @@ export class TransitousRouter implements Router {
       }
       return [];
     } finally {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     }
   }
 

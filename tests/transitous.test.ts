@@ -2,7 +2,7 @@
 // Le fixture ci-dessous est un extrait RÉEL de la réponse api.transitous.org
 // pour Rennes → Mantes-la-Jolie (TGV INOUI 8604 + Transilien N).
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeLineLabel } from "../src/server/routing/line-names.ts";
 import {
   itineraryScore,
@@ -14,9 +14,13 @@ import {
   normalizeItinerary,
   parisTimeIso,
   selectItinerary,
-  TRANSFER_PENALTY_MIN,
+  TransitousRouter,
   type RouterItinerary,
 } from "../src/server/routing/transitous.ts";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 /* --- extrait réel (tronqué) de /api/v1/plan Rennes → Mantes-la-Jolie --- */
 const realItinerary = {
@@ -233,5 +237,42 @@ describe("labels de lignes réels (correction M2 : plus de « TER B » pour le R
     // La gare de correspondance (Rennes) est une étape réelle du 1er segment.
     expect(segs[0]!.intermediateStops).toContain("Rennes");
     expect(segs[0]!.intermediateStops).toContain("Guingamp");
+  });
+});
+
+describe("client HTTP : plus de timeout par défaut de 20 s sur l'API", () => {
+  const ep = { name: "A", lat: 48.85, lng: 2.35 };
+  const emptyMotis = { itineraries: [] };
+
+  it("sans timeout explicite, le fetch N'est PAS annulé (plus d'abort à 20 s)", async () => {
+    let seenSignal: AbortSignal | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      seenSignal = init?.signal ?? undefined;
+      // Réponse lente (bien sous l'ancien timeout de 20 s, mais le test prouve
+      // surtout que le signal n'est jamais marqué « aborted »).
+      await new Promise((r) => setTimeout(r, 50));
+      return new Response(JSON.stringify(emptyMotis), { status: 200 });
+    }));
+    const router = new TransitousRouter("http://routeur.test");
+    const out = await router.plan(ep, { name: "B", lat: 49.26, lng: 4.03 }, "2026-11-23T07:00:00Z");
+    expect(out).toEqual([]);
+    expect(seenSignal?.aborted).toBe(false); // aucun AbortController déclenché
+  });
+
+  it("un timeout EXPLICIT (deadline de génération) annule toujours le fetch", async () => {
+    let seenSignal: AbortSignal | undefined;
+    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => {
+      seenSignal = init?.signal ?? undefined;
+      // Comme un vrai fetch : la promesse rejette quand le signal est annulé.
+      return new Promise<Response>((_res, rej) => {
+        init?.signal?.addEventListener("abort", () =>
+          rej(new DOMException("This operation was aborted", "AbortError")),
+        );
+      });
+    }));
+    const router = new TransitousRouter("http://routeur.test");
+    const out = await router.plan(ep, { name: "B", lat: 49.26, lng: 4.03 }, "2026-11-23T07:00:00Z", 8, 60);
+    expect(out).toEqual([]); // requête abandonnée → liste vide (pas d'exception)
+    expect(seenSignal?.aborted).toBe(true);
   });
 });

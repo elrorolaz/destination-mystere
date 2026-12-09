@@ -14,7 +14,6 @@ import {
   MIN_KM_EU_AIR,
   MIN_KM_EU_TRAIN,
   MIN_KM_FR,
-  NO_AIR_PROBABILITY,
 } from "./daily-challenge.ts";
 import { pick, prngFromDateKey } from "./prng.ts";
 
@@ -26,8 +25,13 @@ export interface ScopeFilter {
   origin: (c: CityRecord) => boolean;
   /** Prédicat sur la ville de DESTINATION (hors seuil de population, appliqué à part). */
   destination: (c: CityRecord) => boolean;
-  /** Tirage : renvoie true si l'avion est autorisé pour ce tirage. */
-  allowAirDraw: (rng: () => number) => boolean;
+  /**
+   * Avion POSSIBLE dans ce périmètre (décision déterministe, hors empreinte
+   * carbone) : le trajet utilisera l'avion dès qu'il est plus rapide que le
+   * terrestre. Le jeu QUOTIDIEN garde son propre tirage au sort 40 % sans
+   * avion (NO_AIR_PROBABILITY dans daily-challenge.ts) — inchangé ici.
+   */
+  airAllowed: boolean;
   /** Borne min de distance (km) selon que l'avion est autorisé. */
   minKm: (allowAir: boolean) => number;
   /** Borne max de distance (km) selon que l'avion est autorisé. */
@@ -41,15 +45,16 @@ export interface ScopeFilter {
 
 /**
  * Les périmètres connus. « europe » = départ France (gare) → destination
- * Europe hors France, avion possible (40 % de tirages 100 % terrestre comme
- * le quotidien). « france » = départ et arrivée en France, 100 % rail.
+ * Europe hors France, avion possible (dès qu'il est plus rapide — plus de
+ * tirage au sort comme dans le quotidien). « france » = départ et arrivée en
+ * France, 100 % rail.
  */
 export const SCOPE_FILTERS: Record<OnDemandScope, ScopeFilter> = {
   europe: {
     label: "Europe",
     origin: (c) => c.country === "FR" && c.hasTrainStation,
     destination: (c) => c.country !== "FR",
-    allowAirDraw: (rng) => rng() >= NO_AIR_PROBABILITY,
+    airAllowed: true, // l'avion sera retenu dès qu'il est plus rapide
     minKm: (allowAir) => (allowAir ? MIN_KM_EU_AIR : MIN_KM_EU_TRAIN),
     maxKm: (allowAir) => (allowAir ? MAX_KM_EU : MAX_KM_EU_TRAIN),
     destCountry: null, // Europe : pas de restriction de pays sur la carte
@@ -58,7 +63,7 @@ export const SCOPE_FILTERS: Record<OnDemandScope, ScopeFilter> = {
     label: "France & train",
     origin: (c) => c.country === "FR" && c.hasTrainStation,
     destination: (c) => c.country === "FR",
-    allowAirDraw: () => false, // 100 % rail : jamais d'avion
+    airAllowed: false, // 100 % rail : jamais d'avion
     minKm: () => MIN_KM_FR,
     maxKm: () => MAX_KM_FR,
     destCountry: "FR", // seules les villes françaises sont affichées/cliquables
@@ -111,9 +116,11 @@ export function selectAdHocPair(
   );
   if (dests.length === 0) return null;
 
-  // Empreinte carbone : seul « unconstrained » peut tirer un itinéraire avec
-  // avion ; « no-air » et « minimal » restent 100 % terrestres.
-  const allowAir = (opts.carbon ?? "unconstrained") === "unconstrained" && filter.allowAirDraw(rng);
+  // Avion autorisé si le périmètre le permet ET si l'empreinte carbone est
+  // « unconstrained » (seul mode avec avion) : décision déterministe, sans
+  // tirage au sort (le tirage 40 % sans avion reste réservé au quotidien).
+  // « no-air » et « minimal » restent 100 % terrestres.
+  const allowAir = (opts.carbon ?? "unconstrained") === "unconstrained" && filter.airAllowed;
   const minKm = filter.minKm(allowAir);
   const maxKm = filter.maxKm(allowAir);
   for (let i = 0; i < 200; i++) {

@@ -41,7 +41,7 @@ describe("SCOPE_FILTERS (périmètres paramétrés)", () => {
       expect(typeof f.label).toBe("string");
       expect(typeof f.origin).toBe("function");
       expect(typeof f.destination).toBe("function");
-      expect(typeof f.allowAirDraw).toBe("function");
+      expect(typeof f.airAllowed).toBe("boolean");
       expect(f.minKm(false)).toBeLessThan(f.maxKm(false));
       expect(f.minKm(true)).toBeLessThan(f.maxKm(true));
     }
@@ -61,14 +61,14 @@ describe("SCOPE_FILTERS (périmètres paramétrés)", () => {
     expect(f.origin(cities[0]!)).toBe(true);
     expect(f.destination(cities[2]!)).toBe(true); // FR
     expect(f.destination(cities[4]!)).toBe(false); // DE exclu
-    expect(f.allowAirDraw(() => 0)).toBe(false);
-    expect(f.allowAirDraw(() => 0.99)).toBe(false);
+    expect(f.airAllowed).toBe(false);
   });
 
-  it("europe : l'avion n'est tiré que 60 % du temps (NO_AIR_PROBABILITY = 0,4)", () => {
-    const f = SCOPE_FILTERS.europe;
-    expect(f.allowAirDraw(() => 0.1)).toBe(false); // < 0,4 → sans avion
-    expect(f.allowAirDraw(() => 0.5)).toBe(true); // ≥ 0,4 → avion autorisé
+  it("europe : avion possible, décision déterministe (plus de tirage au sort 60/40 à la demande)", () => {
+    // Le tirage 40 % sans avion (NO_AIR_PROBABILITY) reste réservé au jeu
+    // quotidien (daily-challenge.ts) — ici, l'avion est toujours autorisé et
+    // sera retenu dès qu'il est plus rapide que le terrestre.
+    expect(SCOPE_FILTERS.europe.airAllowed).toBe(true);
   });
 
   it("destCountry : filtre de pays des villes éligibles (carte + snap)", () => {
@@ -143,21 +143,23 @@ describe("selectAdHocPair (sélection paramétrée par le filtre)", () => {
     ).toBeNull();
   });
 
-  it("empreinte carbone : « no-air » et « minimal » interdisent le tirage avion sur toutes les graines", () => {
+  it("empreinte carbone + périmètre : avion autorisé seulement si « unconstrained » ET périmètre européen", () => {
     const f = SCOPE_FILTERS.europe;
     const minPop = minPopulationForDifficulty("easy");
-    let airSeen = 0;
     for (let i = 0; i < 40; i++) {
       const seed = "seed-carbon-" + i;
-      // Sans contrainte (ou option omise) : l'avion est tiré ~60 % du temps en Europe.
+      // « unconstrained » (ou option omise) en Europe : avion TOUJOURS autorisé
+      // (décision déterministe — plus de tirage au sort), le plus rapide gagne.
       const free = selectAdHocPair(cities, seed, f, minPop, 0, { carbon: "unconstrained" });
       const omitted = selectAdHocPair(cities, seed, f, minPop);
-      if (free?.allowAir) airSeen++;
-      expect(omitted?.allowAir).toBe(free?.allowAir); // option omise = unconstrained
+      expect(free?.allowAir).toBe(true);
+      expect(omitted?.allowAir).toBe(true); // option omise = unconstrained
       // « no-air » et « minimal » : jamais d'avion, quelle que soit la graine.
       expect(selectAdHocPair(cities, seed, f, minPop, 0, { carbon: "no-air" })?.allowAir).toBe(false);
       expect(selectAdHocPair(cities, seed, f, minPop, 0, { carbon: "minimal" })?.allowAir).toBe(false);
     }
-    expect(airSeen).toBeGreaterThan(0); // le tirage avion existe bien sans contrainte
+    // France : jamais d'avion, même en « unconstrained ».
+    const fr = selectAdHocPair(cities, "seed-fr-carbon", SCOPE_FILTERS.france, 0, 0, { carbon: "unconstrained" });
+    expect(fr?.allowAir).toBe(false);
   });
 });

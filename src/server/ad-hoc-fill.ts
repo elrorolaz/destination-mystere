@@ -256,7 +256,9 @@ export async function generateAdHocRoute(
     (c) => env.filter.destination(c) && c.population >= env.minPop && isRef(c.id),
   );
   if (origins.length === 0 || dests.length === 0) return null;
-  const allowAir = env.carbon === "unconstrained" && env.filter.allowAirDraw(rand);
+  // Pas de tirage au sort : avion dès que le périmètre l'autorise et que
+  // l'empreinte carbone est « unconstrained » (le plus rapide sera retenu).
+  const allowAir = env.carbon === "unconstrained" && env.filter.airAllowed;
   const minKm = env.filter.minKm(allowAir);
   const maxKm = env.filter.maxKm(allowAir);
   for (let attempt = 0; attempt < 14; attempt++) {
