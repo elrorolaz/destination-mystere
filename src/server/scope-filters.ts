@@ -6,7 +6,7 @@
 
 import { haversineKm } from "../lib/geo/haversine.ts";
 import type { CityRecord } from "../lib/geo/types.ts";
-import type { OnDemandScope } from "../lib/on-demand.ts";
+import type { CarbonOption, OnDemandScope } from "../lib/on-demand.ts";
 import {
   MAX_KM_EU,
   MAX_KM_EU_TRAIN,
@@ -81,6 +81,11 @@ export interface SelectAdHocOptions {
   isRef?: (cityId: string) => boolean;
   /** Paires « originId>destId » déjà prises (itinéraires distincts du match). */
   exclude?: ReadonlySet<string>;
+  /**
+   * Empreinte carbone choisie : "unconstrained" autorise le tirage avion ;
+   * "no-air" et "minimal" interdisent l'avion (jamais de vol).
+   */
+  carbon?: CarbonOption;
 }
 
 /**
@@ -106,7 +111,9 @@ export function selectAdHocPair(
   );
   if (dests.length === 0) return null;
 
-  const allowAir = filter.allowAirDraw(rng);
+  // Empreinte carbone : seul « unconstrained » peut tirer un itinéraire avec
+  // avion ; « no-air » et « minimal » restent 100 % terrestres.
+  const allowAir = (opts.carbon ?? "unconstrained") === "unconstrained" && filter.allowAirDraw(rng);
   const minKm = filter.minKm(allowAir);
   const maxKm = filter.maxKm(allowAir);
   for (let i = 0; i < 200; i++) {

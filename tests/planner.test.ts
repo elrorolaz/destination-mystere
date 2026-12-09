@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { haversineKm } from "../src/lib/geo/haversine.ts";
-import { planJourney } from "../src/server/routing/planner.ts";
+import { LONG_BUS_MIN_KM, hasLongBusLeg, planJourney } from "../src/server/routing/planner.ts";
 import type { AirportPick } from "../src/server/routing/flights.ts";
 import { FakeRouter, makeItin, makeLeg } from "./helpers.ts";
 
@@ -220,5 +220,89 @@ describe("planJourney — allowAir=false (itinéraire 100 % terrestre, 40 % des 
       timeIso: "2026-11-23T07:00:00Z",
     });
     expect(planned.journey.segments.some((s) => s.kind === "air")).toBe(true);
+  });
+});
+
+describe("planJourney — empreinte carbone (excludeLongBus)", () => {
+  it("hasLongBusLeg : un leg BUS > LONG_BUS_MIN_KM à vol d'oiseau = bus longue distance", () => {
+    const longBus = makeItin([
+      makeLeg("urban", "Paris", "Reims", {
+        mode: "BUS",
+        lineOrCarrier: "FlixBus",
+        fromCoord: [48.8566, 2.3522],
+        toCoord: [49.2583, 4.0317], // ~130 km > 50 km
+        durationMin: 120,
+      }),
+    ]);
+    expect(hasLongBusLeg(longBus)).toBe(true);
+    // Bus de ville (quelques centaines de mètres) : PAS longue distance.
+    const cityBus = makeItin([
+      makeLeg("urban", "Gare", "Centre", {
+        mode: "BUS",
+        lineOrCarrier: "Bus de ville",
+        fromCoord: [48.85, 2.35],
+        toCoord: [48.855, 2.355],
+        durationMin: 10,
+      }),
+    ]);
+    expect(hasLongBusLeg(cityBus)).toBe(false);
+    // Un long trajet en train n'est pas un bus longue distance.
+    const rail = makeItin([
+      makeLeg("rail", "Paris", "Reims", {
+        fromCoord: [48.8566, 2.3522],
+        toCoord: [49.2583, 4.0317],
+        durationMin: 60,
+      }),
+    ]);
+    expect(hasLongBusLeg(rail)).toBe(false);
+    expect(LONG_BUS_MIN_KM).toBeGreaterThan(0);
+  });
+
+  it("excludeLongBus=true : le bus longue distance rapide est écarté au profit du rail plus lent", async () => {
+    // Le routeur propose deux directs : un bus longue distance (90 min) et un
+    // TER (150 min). Sans contrainte, le bus gagne (plus rapide) ; avec
+    // excludeLongBus, le rail est retenu.
+    const both = new FakeRouter((from, to) => {
+      const a = [from.lat, from.lng] as [number, number];
+      const b = [to.lat, to.lng] as [number, number];
+      return [
+        makeItin([makeLeg("urban", from.name, to.name, { mode: "BUS", lineOrCarrier: "FlixBus", durationMin: 90, fromCoord: a, toCoord: b })]),
+        makeItin([makeLeg("rail", from.name, to.name, { lineOrCarrier: "TER", durationMin: 150, fromCoord: a, toCoord: b })]),
+      ];
+    });
+    const base = { router: both, airports, dateKey: "2026-11-23", timeIso: "2026-11-23T07:00:00Z" };
+    const isLongBus = (s: { kind: string; lineOrCarrier: string }) =>
+      s.kind === "urban" && s.lineOrCarrier === "FlixBus";
+
+    const unconstrained = await planJourney(paris, reims, base);
+    expect(unconstrained.journey.segments.some(isLongBus)).toBe(true);
+
+    const minimal = await planJourney(paris, reims, { ...base, excludeLongBus: true });
+    expect(minimal.journey.segments.some(isLongBus)).toBe(false);
+    expect(minimal.journey.segments.some((s) => s.kind === "rail")).toBe(true);
+    expect(minimal.verified.ok).toBe(true);
+  });
+
+  it("excludeLongBus=true : un bus de ville reste autorisé", async () => {
+    // Unique itinéraire : bus de ville (court) puis rail — aucun leg > 50 km en bus.
+    const cityBusOnly = new FakeRouter((from, to) => {
+      const a = [from.lat, from.lng] as [number, number];
+      const b = [to.lat, to.lng] as [number, number];
+      return [
+        makeItin([
+          makeLeg("urban", from.name, from.name + " (centre)", { mode: "BUS", lineOrCarrier: "Bus de ville", durationMin: 10, fromCoord: a, toCoord: [a[0] + 0.005, a[1] + 0.005] }),
+          makeLeg("rail", from.name + " (centre)", to.name, { lineOrCarrier: "TER", durationMin: 60, fromCoord: [a[0] + 0.005, a[1] + 0.005], toCoord: b }),
+        ]),
+      ];
+    });
+    const planned = await planJourney(paris, reims, {
+      router: cityBusOnly,
+      airports,
+      dateKey: "2026-11-23",
+      timeIso: "2026-11-23T07:00:00Z",
+      excludeLongBus: true,
+    });
+    expect(planned.journey.segments.some((s) => s.kind === "urban" && s.lineOrCarrier === "Bus de ville")).toBe(true);
+    expect(planned.verified.ok).toBe(true);
   });
 });

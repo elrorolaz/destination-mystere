@@ -15,6 +15,8 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  CARBON_OPTIONS,
+  carbonForScope,
   DIFFICULTY_OPTIONS,
   ON_DEMAND_DEFAULTS,
   ON_DEMAND_ROUNDS_MAX,
@@ -22,6 +24,7 @@ import {
   ON_DEMAND_ROUNDS_OPTIONS,
   SCOPE_OPTIONS,
   serializeOnDemandParams,
+  type CarbonOption,
   type OnDemandConfig as OnDemandConfigValue,
   type OnDemandDifficulty,
   type OnDemandScope,
@@ -39,9 +42,13 @@ export default function OnDemandConfig() {
   const [difficulty, setDifficulty] = useState<OnDemandDifficulty>(ON_DEMAND_DEFAULTS.difficulty);
   const [rounds, setRounds] = useState<number>(ON_DEMAND_DEFAULTS.rounds);
   const [showDistance, setShowDistance] = useState<boolean>(ON_DEMAND_DEFAULTS.showDistance);
+  const [carbon, setCarbon] = useState<CarbonOption>(ON_DEMAND_DEFAULTS.carbon);
+
+  // Empreinte carbone effective : le périmètre France impose « minimale ».
+  const effectiveCarbon = carbonForScope(scope, carbon);
 
   const launch = () => {
-    const config: OnDemandConfigValue = { scope, difficulty, rounds, showDistance };
+    const config: OnDemandConfigValue = { scope, difficulty, rounds, showDistance, carbon: effectiveCarbon };
     router.push("/jouer?" + serializeOnDemandParams(config));
   };
 
@@ -127,6 +134,36 @@ export default function OnDemandConfig() {
                   <span className="dm-choice-desc">{opt.desc}</span>
                 </button>
               ))}
+            </div>
+          </fieldset>
+
+          {/* ---------- Empreinte carbone (sélectionnable uniquement pour
+              l'Europe ; imposée à « empreinte minimale » pour la France) ---------- */}
+          <fieldset className="dm-choice-group">
+            <legend>Empreinte carbone</legend>
+            <div className="dm-choices">
+              {CARBON_OPTIONS.map((opt) => {
+                const selectable = scope === "europe";
+                const selected = effectiveCarbon === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={"dm-choice" + (selected ? " selected" : "")}
+                    aria-pressed={selected}
+                    disabled={!selectable}
+                    title={
+                      selectable
+                        ? opt.desc
+                        : "Empreinte carbone non sélectionnable pour le périmètre France : empreinte minimale imposée (100 % train)."
+                    }
+                    onClick={() => setCarbon(opt.value)}
+                  >
+                    <strong>{opt.label}</strong>
+                    <span className="dm-choice-desc">{opt.desc}</span>
+                  </button>
+                );
+              })}
             </div>
           </fieldset>
 

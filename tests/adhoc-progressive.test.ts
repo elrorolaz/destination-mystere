@@ -240,9 +240,9 @@ const SEVEN_SECONDS = 7000;
 
 describe("matchs à la demande — génération progressive (route 1 < 7 s)", () => {
   const configs: Array<{ label: string; guest: string; config: OnDemandConfig }> = [
-    { label: "europe / facile / 3 manches", guest: "guest-europe-easy", config: { scope: "europe", difficulty: "easy", rounds: 3, showDistance: true } },
-    { label: "france / normal / 4 manches", guest: "guest-france-normal", config: { scope: "france", difficulty: "normal", rounds: 4, showDistance: false } },
-    { label: "europe / difficile / 5 manches", guest: "guest-europe-hard", config: { scope: "europe", difficulty: "hard", rounds: 5, showDistance: true } },
+    { label: "europe / facile / 3 manches", guest: "guest-europe-easy", config: { scope: "europe", difficulty: "easy", rounds: 3, showDistance: true, carbon: "unconstrained" } },
+    { label: "france / normal / 4 manches", guest: "guest-france-normal", config: { scope: "france", difficulty: "normal", rounds: 4, showDistance: false, carbon: "minimal" } },
+    { label: "europe / difficile / 5 manches", guest: "guest-europe-hard", config: { scope: "europe", difficulty: "hard", rounds: 5, showDistance: true, carbon: "no-air" } },
   ];
 
   for (const { label, guest, config } of configs) {
@@ -304,8 +304,8 @@ describe("matchs à la demande — génération progressive (route 1 < 7 s)", ()
     async () => {
       setAdHocRouterOverride(new SlowFakeRouter());
       const router = new SlowFakeRouter();
-      const cfgA: OnDemandConfig = { scope: "europe", difficulty: "easy", rounds: 3, showDistance: true };
-      const cfgB: OnDemandConfig = { scope: "france", difficulty: "normal", rounds: 4, showDistance: false };
+      const cfgA: OnDemandConfig = { scope: "europe", difficulty: "easy", rounds: 3, showDistance: true, carbon: "unconstrained" };
+      const cfgB: OnDemandConfig = { scope: "france", difficulty: "normal", rounds: 4, showDistance: false, carbon: "minimal" };
       // Double POST simultané (double onglet / double clic) : avant le mutex,
       // les deux requêtes voyaient « aucun match » et créaient DEUX sessions
       // ACTIVE → l'itinéraire affiché basculait d'une requête à l'autre.
@@ -334,7 +334,7 @@ describe("matchs à la demande — génération progressive (route 1 < 7 s)", ()
     { timeout: 30_000 },
     async () => {
       setAdHocRouterOverride(new DownRouter());
-      const config: OnDemandConfig = { scope: "europe", difficulty: "normal", rounds: 3, showDistance: true };
+      const config: OnDemandConfig = { scope: "europe", difficulty: "normal", rounds: 3, showDistance: true, carbon: "unconstrained" };
       // On préfère une attente longue (avec écran de progression) à un trajet
       // figé sans intérêt : si tout échoue, on renvoie une erreur claire.
       await expect(

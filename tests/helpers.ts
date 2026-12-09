@@ -14,7 +14,7 @@ export function makeLeg(
   opts: Partial<RouterLeg> & { fromCoord?: [number, number]; toCoord?: [number, number] } = {},
 ): RouterLeg {
   return {
-    mode: kind === "rail" ? "REGIONAL_RAIL" : kind === "urban" ? "SUBWAY" : kind === "connection" ? "WALK" : "AIR",
+    mode: opts.mode ?? (kind === "rail" ? "REGIONAL_RAIL" : kind === "urban" ? "SUBWAY" : kind === "connection" ? "WALK" : "AIR"),
     kind,
     modeDetail: opts.modeDetail ?? (kind === "rail" ? "TER" : kind === "urban" ? "Métro" : kind === "connection" ? "Correspondance" : "Avion"),
     lineOrCarrier: opts.lineOrCarrier ?? (kind === "connection" ? "" : "TER"),

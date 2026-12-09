@@ -13,6 +13,17 @@ export type OnDemandScope = "europe" | "france";
 /** Niveau de difficulté : seuils de population des destinations autorisées. */
 export type OnDemandDifficulty = "easy" | "normal" | "hard";
 
+/**
+ * Empreinte carbone (choix des modes de transport autorisés) :
+ * - "unconstrained" : tous les modes, avion compris (« sans contraintes ») ;
+ * - "no-air"        : tous les modes SAUF l'avion (« pas d'avion ») ;
+ * - "minimal"       : pas d'avion + pas de bus longue distance (bus de ville
+ *                     autorisés) — « empreinte minimale ».
+ * Le périmètre France impose "minimal" (100 % rail de toute façon) ; l'option
+ * n'est sélectionnable que pour le périmètre Europe.
+ */
+export type CarbonOption = "unconstrained" | "no-air" | "minimal";
+
 /** Nombre de tours (manches) d'une partie à la demande : 3 à 5. */
 export const ON_DEMAND_ROUNDS_MIN = 3;
 export const ON_DEMAND_ROUNDS_MAX = 5;
@@ -24,6 +35,8 @@ export interface OnDemandConfig {
   rounds: number;
   /** Afficher la distance au but après chaque essai (paramètre de la partie). */
   showDistance: boolean;
+  /** Empreinte carbone : modes de transport autorisés (avion / bus longue distance). */
+  carbon: CarbonOption;
 }
 
 /** Query param « tutoriel » : /jouer?tutoriel=1 lance la partie de démonstration. */
@@ -52,7 +65,8 @@ export function hasOnDemandParams(
     "scope" in search ||
     "difficulty" in search ||
     "rounds" in search ||
-    "distance" in search
+    "distance" in search ||
+    "carbon" in search
   );
 }
 
@@ -61,6 +75,7 @@ export const ON_DEMAND_DEFAULTS: OnDemandConfig = {
   difficulty: "normal",
   rounds: ON_DEMAND_ROUNDS_MIN,
   showDistance: true,
+  carbon: "unconstrained",
 };
 
 export const SCOPE_OPTIONS: readonly {
@@ -76,9 +91,29 @@ export const SCOPE_OPTIONS: readonly {
   {
     value: "france",
     label: "France",
-    desc: "Départ et arrivée en France, 100 % train",
+    desc: "Départ et arrivée en France, 100 % train — empreinte minimale imposée",
   },
 ];
+
+/** Options d'empreinte carbone affichées dans le formulaire. */
+export const CARBON_OPTIONS: readonly {
+  value: CarbonOption;
+  label: string;
+  desc: string;
+}[] = [
+  { value: "unconstrained", label: "Sans contraintes", desc: "Tous les modes de transport, avion compris." },
+  { value: "no-air", label: "Pas d'avion", desc: "Tous les modes sauf l'avion." },
+  { value: "minimal", label: "Empreinte minimale", desc: "Pas d'avion, pas de bus longue distance (bus de ville autorisés)." },
+];
+
+/**
+ * Empreinte carbone EFFECTIVE d'une config : le périmètre France impose
+ * « empreinte minimale » (100 % rail) ; l'option n'est sélectionnable que
+ * pour l'Europe.
+ */
+export function carbonForScope(scope: OnDemandScope, carbon: CarbonOption): CarbonOption {
+  return scope === "france" ? "minimal" : carbon;
+}
 
 /** Même seuils que la partie quotidienne (minPopulationForSlot). */
 export const DIFFICULTY_OPTIONS: readonly {
@@ -93,13 +128,14 @@ export const DIFFICULTY_OPTIONS: readonly {
   { value: "hard", label: "Difficile", minPopulation: 0, desc: "Destinations ≥ 5 000 hab." },
 ];
 
-/** Sérialise la config en query string pour /jouer (?scope=…&difficulty=…&rounds=…&distance=…). */
+/** Sérialise la config en query string pour /jouer (?scope=…&difficulty=…&rounds=…&distance=…&carbon=…). */
 export function serializeOnDemandParams(config: OnDemandConfig): string {
   const params = new URLSearchParams();
   params.set("scope", config.scope);
   params.set("difficulty", config.difficulty);
   params.set("rounds", String(config.rounds));
   params.set("distance", config.showDistance ? "1" : "0");
+  params.set("carbon", carbonForScope(config.scope, config.carbon));
   return params.toString();
 }
 
@@ -142,5 +178,9 @@ export function parseOnDemandParams(
   // distance=0 masque la distance au but ; toute autre valeur (ou absence) l'affiche.
   const showDistance = one(search.distance) !== "0";
 
-  return { scope, difficulty, rounds, showDistance };
+  const carbonRaw = one(search.carbon);
+  const carbon: CarbonOption =
+    carbonRaw === "no-air" || carbonRaw === "minimal" ? carbonRaw : "unconstrained";
+
+  return { scope, difficulty, rounds, showDistance, carbon: carbonForScope(scope, carbon) };
 }

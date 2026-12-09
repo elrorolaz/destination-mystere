@@ -127,6 +127,7 @@ model AdHocMatch {
   difficulty String // "easy" | "normal" | "hard"
   rounds     Int // 1 (tutoriel) ou 3..5
   showDistance Boolean @default(true) // afficher la distance au but après chaque essai
+  carbon     String  @default("unconstrained") // "unconstrained" | "no-air" | "minimal" (empreinte carbone)
   seed       String // graine aléatoire de la génération
   routes     Json // [{ routeIndex, originCityId, destCityId, journey, totalDurationMin }]
   createdAt  DateTime @default(now())

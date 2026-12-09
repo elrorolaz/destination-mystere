@@ -19,7 +19,9 @@ import { db } from "../lib/db.ts";
 import { haversineKm } from "../lib/geo/haversine.ts";
 import { parisDateKey } from "../lib/paris-date.ts";
 import {
+  carbonForScope,
   minPopulationForDifficulty,
+  type CarbonOption,
   type OnDemandConfig,
   type OnDemandDifficulty,
   type OnDemandScope,
@@ -39,6 +41,8 @@ export interface GenEnv {
   router: Router;
   filter: ScopeFilter;
   minPop: number;
+  /** Empreinte carbone choisie pour le match (modes autorisés). */
+  carbon: CarbonOption;
   seed: string;
   dateKey: string;
   exclude: ReadonlySet<string>;
@@ -65,6 +69,7 @@ export async function buildGenEnv(
     router: opts.router ?? routerOverride ?? defaultRouter(),
     filter: SCOPE_FILTERS[config.scope as OnDemandScope],
     minPop: minPopulationForDifficulty(config.difficulty as OnDemandDifficulty),
+    carbon: carbonForScope(config.scope as OnDemandScope, config.carbon),
     seed,
     dateKey: parisDateKey(),
     exclude: new Set<string>(),
@@ -109,7 +114,11 @@ export async function planPair(
       router: env.router,
       airports: env.airports,
       dateKey: env.dateKey,
-      allowAir,
+      // Empreinte carbone : "unconstrained" garde le tirage avion ;
+      // "no-air" / "minimal" → itinéraire 100 % terrestre. "minimal"
+      // exclut en plus les bus longue distance (bus de ville autorisés).
+      allowAir: allowAir && env.carbon === "unconstrained",
+      excludeLongBus: env.carbon === "minimal",
       callTimeoutMs: opts.callTimeoutMs,
       deadline: opts.deadline,
       onPhase: opts.onPhase,
@@ -178,6 +187,7 @@ export async function generateAdHocRoute(
       const pair = selectAdHocPair(env.cache.cities, seedKey, env.filter, env.minPop, attempt, {
         isRef,
         exclude: env.exclude,
+        carbon: env.carbon,
       });
       if (pair) pairs.push({ attempt, ...pair });
     }
@@ -225,7 +235,7 @@ export async function generateAdHocRoute(
       env.filter,
       env.minPop,
       attempt,
-      { isRef, exclude: env.exclude },
+      { isRef, exclude: env.exclude, carbon: env.carbon },
     );
     if (!pair) break;
     try {
@@ -246,7 +256,7 @@ export async function generateAdHocRoute(
     (c) => env.filter.destination(c) && c.population >= env.minPop && isRef(c.id),
   );
   if (origins.length === 0 || dests.length === 0) return null;
-  const allowAir = env.filter.allowAirDraw(rand);
+  const allowAir = env.carbon === "unconstrained" && env.filter.allowAirDraw(rand);
   const minKm = env.filter.minKm(allowAir);
   const maxKm = env.filter.maxKm(allowAir);
   for (let attempt = 0; attempt < 14; attempt++) {
@@ -311,6 +321,7 @@ async function fillAdHocRoutes(matchId: string, upTo: number): Promise<void> {
     difficulty: match.difficulty as OnDemandDifficulty,
     rounds: match.rounds,
     showDistance: match.showDistance ?? true,
+    carbon: (match.carbon as CarbonOption | undefined) ?? "unconstrained",
   };
   const env = await buildGenEnv(config, match.seed);
   const target = Math.min(upTo, config.rounds);

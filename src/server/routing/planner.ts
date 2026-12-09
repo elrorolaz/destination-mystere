@@ -57,6 +57,12 @@ export interface PlanOptions {
   destAirportKm?: number;
   /** false = itinéraire 100 % terrestre : le candidat avion n'est pas construit. */
   allowAir?: boolean;
+  /**
+   * true = « empreinte minimale » : exclut les BUS LONGUE DISTANCE des
+   * itinéraires retenus (un leg BUS de plus de LONG_BUS_MIN_KM à vol d'oiseau
+   * est un car interurbain, ex. FlixBus) ; les bus de ville restent autorisés.
+   */
+  excludeLongBus?: boolean;
   /** Désactive la vérification (tests). */
   verify?: boolean;
   /** Timeout par appel routeur (ms) — borner la planification dans un délai global. */
@@ -89,6 +95,23 @@ function connectionLeg(name: string, coord: [number, number], durationMin: numbe
     endTime: "",
     intermediateStops: [],
   };
+}
+
+/** Un leg BUS de plus de 50 km à vol d'oiseau est un bus LONGUE DISTANCE (car). */
+export const LONG_BUS_MIN_KM = 50;
+
+/** true si l'itinéraire emprunte un bus longue distance (leg BUS > LONG_BUS_MIN_KM). */
+export function hasLongBusLeg(it: RouterItinerary): boolean {
+  return it.legs.some(
+    (l) =>
+      (l.mode ?? "").toUpperCase() === "BUS" &&
+      haversineKm(l.fromCoord[0], l.fromCoord[1], l.toCoord[0], l.toCoord[1]) > LONG_BUS_MIN_KM,
+  );
+}
+
+/** Filtre les itinéraires empruntant un bus longue distance (empreinte minimale). */
+function withoutLongBus(itineraries: RouterItinerary[]): RouterItinerary[] {
+  return itineraries.filter((it) => !hasLongBusLeg(it));
 }
 
 /** Accès aéroport absurde (garde-fou) : > 4 h, plus de 3 tronçons de transport, ou AUCUN leg. */
@@ -137,6 +160,7 @@ async function accessToAirport(
   airport: AirportPick,
   timeIso: string,
   timeoutMs?: number,
+  excludeLongBus = false,
 ): Promise<RouterLeg[] | null> {
   const label = airportCityLabel(airport) + " (" + airport.iata + ")";
   const coord: [number, number] = [airport.lat, airport.lng];
@@ -147,7 +171,8 @@ async function accessToAirport(
   const candidates = await airportEndpointCandidates(router, airport);
   const results = await Promise.all(
     candidates.map(async (ep) => {
-      const best = selectItinerary(await router.plan(origin, ep, timeIso, 5, timeoutMs));
+      const plans = await router.plan(origin, ep, timeIso, 5, timeoutMs);
+      const best = selectItinerary(excludeLongBus ? withoutLongBus(plans) : plans);
       if (best && !absurdAccess(best)) {
         const legs = [...best.legs];
         const endPt = lastPointOf(best);
@@ -171,6 +196,7 @@ async function accessFromAirport(
   dest: TransitEndpoint,
   timeIso: string,
   timeoutMs?: number,
+  excludeLongBus = false,
 ): Promise<RouterLeg[] | null> {
   const label = airportCityLabel(airport) + " (" + airport.iata + ")";
   const coord: [number, number] = [airport.lat, airport.lng];
@@ -178,7 +204,8 @@ async function accessFromAirport(
   const candidates = await airportEndpointCandidates(router, airport);
   const results = await Promise.all(
     candidates.map(async (ep) => {
-      const best = selectItinerary(await router.plan(ep, dest, timeIso, 5, timeoutMs));
+      const plans = await router.plan(ep, dest, timeIso, 5, timeoutMs);
+      const best = selectItinerary(excludeLongBus ? withoutLongBus(plans) : plans);
       if (best && !absurdAccess(best)) {
         const legs = [...best.legs];
         const startPt = firstPointOf(best);
@@ -326,9 +353,12 @@ export async function planJourney(
   // Un itinéraire SANS leg ne décrit aucun trajet : écarté d'emblée (sinon il
   // pouvait être retenu et produire un journey vide / une navette depuis [0,0]).
   opts.onPhase?.("plan");
-  const direct = (await router.plan(origin, dest, timeIso, numItineraries, callTimeout())).filter(
+  const excludeLongBus = opts.excludeLongBus ?? false;
+  let direct = (await router.plan(origin, dest, timeIso, numItineraries, callTimeout())).filter(
     (it) => it.legs.length > 0,
   );
+  // Empreinte minimale : aucun bus longue distance dans les candidats retenus.
+  if (excludeLongBus) direct = withoutLongBus(direct);
   const directBest = selectItinerary(direct);
   let candidates = direct.length;
   // La vérification du candidat direct DÉMARRE tout de suite, en parallèle de
@@ -354,8 +384,8 @@ export async function planJourney(
         // Accès aéroports : la méthode de calcul d'itinéraire est appliquée
         // DEUX FOIS — origine → aérogare A, puis aérogare B → arrivée.
         const [outLegs, inLegs] = await Promise.all([
-          accessToAirport(router, origin, fromA, timeIso, callTimeout()),
-          accessFromAirport(router, toA, dest, timeIso, callTimeout()),
+          accessToAirport(router, origin, fromA, timeIso, callTimeout(), excludeLongBus),
+          accessFromAirport(router, toA, dest, timeIso, callTimeout(), excludeLongBus),
         ]);
         if (outLegs && inLegs) {
           const flight = {

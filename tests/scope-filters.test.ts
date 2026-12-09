@@ -142,4 +142,22 @@ describe("selectAdHocPair (sélection paramétrée par le filtre)", () => {
       selectAdHocPair(noGare, "seed", SCOPE_FILTERS.europe, 0),
     ).toBeNull();
   });
+
+  it("empreinte carbone : « no-air » et « minimal » interdisent le tirage avion sur toutes les graines", () => {
+    const f = SCOPE_FILTERS.europe;
+    const minPop = minPopulationForDifficulty("easy");
+    let airSeen = 0;
+    for (let i = 0; i < 40; i++) {
+      const seed = "seed-carbon-" + i;
+      // Sans contrainte (ou option omise) : l'avion est tiré ~60 % du temps en Europe.
+      const free = selectAdHocPair(cities, seed, f, minPop, 0, { carbon: "unconstrained" });
+      const omitted = selectAdHocPair(cities, seed, f, minPop);
+      if (free?.allowAir) airSeen++;
+      expect(omitted?.allowAir).toBe(free?.allowAir); // option omise = unconstrained
+      // « no-air » et « minimal » : jamais d'avion, quelle que soit la graine.
+      expect(selectAdHocPair(cities, seed, f, minPop, 0, { carbon: "no-air" })?.allowAir).toBe(false);
+      expect(selectAdHocPair(cities, seed, f, minPop, 0, { carbon: "minimal" })?.allowAir).toBe(false);
+    }
+    expect(airSeen).toBeGreaterThan(0); // le tirage avion existe bien sans contrainte
+  });
 });

@@ -18,7 +18,7 @@ import { Prisma } from "@prisma/client";
 import { db } from "../lib/db.ts";
 import { parisDateKey } from "../lib/paris-date.ts";
 import type { PublicChallengeState } from "../lib/game-types.ts";
-import type { OnDemandConfig } from "../lib/on-demand.ts";
+import { carbonForScope, type OnDemandConfig } from "../lib/on-demand.ts";
 import { loadFixtureJourney } from "./challenge-store.ts";
 import {
   GameError,
@@ -141,6 +141,7 @@ async function startAdHocSession(
     difficulty: string;
     rounds: number;
     showDistance: boolean;
+    carbon?: string;
     seed: string;
     routes: StoredAdHocRoute[];
   },
@@ -152,6 +153,7 @@ async function startAdHocSession(
       difficulty: matchData.difficulty,
       rounds: matchData.rounds,
       showDistance: matchData.showDistance,
+      carbon: matchData.carbon ?? "unconstrained",
       seed: matchData.seed,
       routes: matchData.routes as unknown as Prisma.InputJsonValue,
     },
@@ -197,7 +199,9 @@ export async function createAdHocMatch(
       existing.adHocMatch.scope === config.scope &&
       existing.adHocMatch.difficulty === config.difficulty &&
       existing.adHocMatch.rounds === config.rounds &&
-      existing.adHocMatch.showDistance === config.showDistance;
+      existing.adHocMatch.showDistance === config.showDistance &&
+      (existing.adHocMatch.carbon ?? "unconstrained") ===
+        carbonForScope(config.scope, config.carbon);
     if (existing && sameConfig && !opts.fresh) {
       return getAdHocPublicState(guestKey);
     }
@@ -241,6 +245,7 @@ export async function createAdHocMatch(
       difficulty: config.difficulty,
       rounds: config.rounds,
       showDistance: config.showDistance,
+      carbon: carbonForScope(config.scope, config.carbon),
       seed,
       routes: [route],
     });

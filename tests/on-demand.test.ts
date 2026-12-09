@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  carbonForScope,
   hasOnDemandParams,
   matchBodyToConfig,
   ON_DEMAND_DEFAULTS,
@@ -18,8 +19,8 @@ describe("on-demand config (query params)", () => {
     expect(parseOnDemandParams({})).toEqual(ON_DEMAND_DEFAULTS);
   });
 
-  it("aller-retour serialize → parse", () => {
-    const config = { scope: "france" as const, difficulty: "hard" as const, rounds: 5, showDistance: true };
+  it("aller-retour serialize → parse (Europe : carbon conservé)", () => {
+    const config = { scope: "europe" as const, difficulty: "hard" as const, rounds: 5, showDistance: true, carbon: "no-air" as const };
     const parsed = parseOnDemandParams(
       Object.fromEntries(new URLSearchParams(serializeOnDemandParams(config))),
     );
@@ -32,6 +33,7 @@ describe("on-demand config (query params)", () => {
       difficulty: "easy",
       rounds: 4,
       showDistance: true,
+      carbon: "minimal", // France → empreinte minimale imposée
     });
     expect(parseOnDemandParams({ scope: "europe", difficulty: "normal", rounds: "3" }).scope).toBe(
       "europe",
@@ -44,6 +46,7 @@ describe("on-demand config (query params)", () => {
       difficulty: "normal",
       rounds: ON_DEMAND_ROUNDS_MAX, // borné à 5
       showDistance: true,
+      carbon: "unconstrained",
     });
     expect(parseOnDemandParams({ rounds: "1" }).rounds).toBe(ON_DEMAND_ROUNDS_MIN); // borné à 3
     expect(parseOnDemandParams({ rounds: "abc" }).rounds).toBe(ON_DEMAND_DEFAULTS.rounds);
@@ -56,6 +59,7 @@ describe("on-demand config (query params)", () => {
       difficulty: "normal",
       rounds: 5,
       showDistance: true,
+      carbon: "minimal",
     });
   });
 
@@ -68,12 +72,31 @@ describe("on-demand config (query params)", () => {
     const parsed = parseOnDemandParams(
       Object.fromEntries(
         new URLSearchParams(
-          serializeOnDemandParams({ scope: "france", difficulty: "hard", rounds: 5, showDistance: false }),
+          serializeOnDemandParams({ scope: "france", difficulty: "hard", rounds: 5, showDistance: false, carbon: "unconstrained" }),
         ),
       ),
     );
-    expect(parsed).toEqual({ scope: "france", difficulty: "hard", rounds: 5, showDistance: false });
+    expect(parsed).toEqual({ scope: "france", difficulty: "hard", rounds: 5, showDistance: false, carbon: "minimal" });
     expect(parsed.showDistance).toBe(false);
+  });
+
+  it("empreinte carbone : parsing, défaut, périmètre France imposé à « minimal »", () => {
+    // défaut Europe = sans contraintes
+    expect(parseOnDemandParams({}).carbon).toBe("unconstrained");
+    expect(parseOnDemandParams({ carbon: "no-air" }).carbon).toBe("no-air");
+    expect(parseOnDemandParams({ carbon: "minimal" }).carbon).toBe("minimal");
+    // valeur invalide → défaut
+    expect(parseOnDemandParams({ carbon: "light" }).carbon).toBe("unconstrained");
+    // France : TOUJOURS « minimal », même si on demande autre chose
+    expect(parseOnDemandParams({ scope: "france", carbon: "unconstrained" }).carbon).toBe("minimal");
+    expect(parseOnDemandParams({ scope: "france", carbon: "no-air" }).carbon).toBe("minimal");
+    expect(carbonForScope("france", "unconstrained")).toBe("minimal");
+    expect(carbonForScope("europe", "no-air")).toBe("no-air");
+    // sérialisation : France écrit carbon=minimal dans la query string
+    const qs = serializeOnDemandParams({ scope: "france", difficulty: "normal", rounds: 3, showDistance: true, carbon: "unconstrained" });
+    expect(new URLSearchParams(qs).get("carbon")).toBe("minimal");
+    const qsEu = serializeOnDemandParams({ scope: "europe", difficulty: "normal", rounds: 3, showDistance: true, carbon: "no-air" });
+    expect(new URLSearchParams(qsEu).get("carbon")).toBe("no-air");
   });
 
   it("hasOnDemandParams reconnaît aussi le paramètre distance", () => {
@@ -84,11 +107,11 @@ describe("on-demand config (query params)", () => {
   it("matchBodyToConfig : le body JSON du client (showDistance boolean) est pris en compte", () => {
     // Body tel que GameScreen l'envoie à POST /api/match :
     expect(
-      matchBodyToConfig({ scope: "europe", difficulty: "normal", rounds: 3, showDistance: false }),
-    ).toEqual({ scope: "europe", difficulty: "normal", rounds: 3, showDistance: false });
+      matchBodyToConfig({ scope: "europe", difficulty: "normal", rounds: 3, showDistance: false, carbon: "no-air" }),
+    ).toEqual({ scope: "europe", difficulty: "normal", rounds: 3, showDistance: false, carbon: "no-air" });
     expect(
-      matchBodyToConfig({ scope: "france", difficulty: "hard", rounds: 5, showDistance: true }),
-    ).toEqual({ scope: "france", difficulty: "hard", rounds: 5, showDistance: true });
+      matchBodyToConfig({ scope: "france", difficulty: "hard", rounds: 5, showDistance: true, carbon: "unconstrained" }),
+    ).toEqual({ scope: "france", difficulty: "hard", rounds: 5, showDistance: true, carbon: "minimal" });
     // forme query string distance=0 aussi acceptée
     expect(matchBodyToConfig({ rounds: 4, distance: "0" }).showDistance).toBe(false);
     // défaut : distance affichée
