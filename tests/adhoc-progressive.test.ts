@@ -46,6 +46,8 @@ const h = vi.hoisted(() => {
     { id: "lyon", name: "Lyon", country: "FR", lat: 45.764, lng: 4.8357, population: 520000, hasTrainStation: true, geohash: "" },
     { id: "marseille", name: "Marseille", country: "FR", lat: 43.2965, lng: 5.3698, population: 870000, hasTrainStation: true, geohash: "" },
     { id: "lille", name: "Lille", country: "FR", lat: 50.6292, lng: 3.0573, population: 235000, hasTrainStation: true, geohash: "" },
+    { id: "reims", name: "Reims", country: "FR", lat: 49.2583, lng: 4.0317, population: 155000, hasTrainStation: true, geohash: "" },
+    { id: "wien", name: "Wien", country: "AT", lat: 48.2082, lng: 16.3738, population: 1900000, hasTrainStation: true, geohash: "" },
     { id: "berlin", name: "Berlin", country: "DE", lat: 52.52, lng: 13.405, population: 3700000, hasTrainStation: true, geohash: "" },
     { id: "vienne", name: "Vienne", country: "AT", lat: 48.2082, lng: 16.3738, population: 1900000, hasTrainStation: true, geohash: "" },
     { id: "madrid", name: "Madrid", country: "ES", lat: 40.4168, lng: -3.7038, population: 3300000, hasTrainStation: true, geohash: "" },
@@ -65,6 +67,10 @@ vi.mock("../src/lib/db.ts", () => ({
       findMany: async () => h.cities,
       findUnique: async ({ where }: { where: { id: string } }) =>
         h.cities.find((c) => c.id === where.id) ?? null,
+      findFirst: async ({ where }: { where: { name: string } }) =>
+        h.cities
+          .filter((c) => c.name === where.name)
+          .sort((a, b) => b.population - a.population)[0] ?? null,
     },
     adHocMatch: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
@@ -175,6 +181,22 @@ class SlowFakeRouter implements Router {
   }
 }
 
+/** Faux routeur qui ne répond JAMAIS (respecte le timeout demandé, puis échoue). */
+class HangingRouter implements Router {
+  readonly name = "hanging";
+  async plan(
+    _from: TransitEndpoint,
+    _to: TransitEndpoint,
+    _timeIso: string,
+    _numItineraries?: number,
+    timeoutMs?: number,
+  ): Promise<RouterItinerary[]> {
+    // Simule un AbortController : on « rend la main » au timeout demandé.
+    await new Promise((r) => setTimeout(r, Math.min(timeoutMs ?? 30_000, 30_000)));
+    return [];
+  }
+}
+
 /* ---------- Helpers ---------- */
 
 async function waitFor(cond: () => boolean, timeoutMs: number, label: string): Promise<void> {
@@ -245,4 +267,25 @@ describe("matchs à la demande — génération progressive (route 1 < 7 s)", ()
       },
     );
   }
+
+  it(
+    "routeur indisponible : repli sur le fixture, la 1ʳᵉ manche répond toujours en < 7 s",
+    { timeout: 30_000 },
+    async () => {
+      setAdHocRouterOverride(new HangingRouter());
+      const config: OnDemandConfig = { scope: "europe", difficulty: "normal", rounds: 3, showDistance: true };
+      const t0 = performance.now();
+      const state = await createAdHocMatch("guest-hanging", config, { router: new HangingRouter() });
+      const elapsed = performance.now() - t0;
+
+      // Malgré un routeur qui ne répond jamais, la réponse arrive < 7 s.
+      expect(elapsed).toBeLessThan(SEVEN_SECONDS);
+      expect(state.routeIndex).toBe(1);
+      expect(state.routeCount).toBe(3);
+      expect(state.origin).toBeTruthy();
+      expect(state.totalDurationMin).toBeGreaterThan(0);
+      // Le repli est le fixture figé (Reims → Vienne/Wien).
+      expect(state.origin!.name).toBe("Reims");
+    },
+  );
 });

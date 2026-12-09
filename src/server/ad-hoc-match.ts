@@ -64,10 +64,23 @@ export async function deleteAdHocSession(
 /* ---------- Génération d'un itinéraire (planner réel + vérification M2) ---------- */
 
 /**
- * Génère UNIQUEMENT la route 1 du match (paires seedées vérifiées, puis tirage
- * aléatoire) et renvoie la graine utilisée : les routes 2..N seront produites
- * par le remplissage arrière-plan (ad-hoc-fill.ts) avec la même graine, donc
- * exactement les mêmes itinéraires qu'une génération d'un bloc.
+ * Délai max pour la route 1 d'un match à la demande : la réponse de
+ * POST /api/match doit arriver en moins de 7 s quoi qu'il arrive.
+ */
+export const FIRST_ROUTE_DEADLINE_MS = 5500;
+/** Timeout par appel routeur pendant cette génération bornée. */
+export const FIRST_ROUTE_CALL_TIMEOUT_MS = 4000;
+/** Paires seedées essayées en parallèle (spéculatif) pour la route 1. */
+export const FIRST_ROUTE_SPECULATIVE = 4;
+
+/**
+ * Génère UNIQUEMENT la route 1 du match, dans un délai borné
+ * (FIRST_ROUTE_DEADLINE_MS) : plusieurs paires seedées sont essayées en
+ * parallèle et la première vérifiée gagne. Renvoie la graine utilisée : les
+ * routes 2..N seront produites par le remplissage arrière-plan (ad-hoc-fill.ts)
+ * avec la même graine, donc exactement les mêmes itinéraires qu'une génération
+ * d'un bloc. Si aucune paire ne vérifie dans le délai → repli sur le fixture
+ * figé (§6.5), instantané : la réponse reste < 7 s.
  */
 async function generateFirstAdHocRoute(
   config: OnDemandConfig,
@@ -75,14 +88,31 @@ async function generateFirstAdHocRoute(
 ): Promise<{ route: StoredAdHocRoute; seed: string }> {
   const seed = crypto.randomUUID();
   const env = await buildGenEnv(config, seed, opts);
-  const route = await generateAdHocRoute(env, 1);
-  if (!route) {
+  const route =
+    (await generateAdHocRoute(env, 1, {
+      deadlineMs: FIRST_ROUTE_DEADLINE_MS,
+      callTimeoutMs: FIRST_ROUTE_CALL_TIMEOUT_MS,
+      speculative: FIRST_ROUTE_SPECULATIVE,
+    })) ?? null;
+  if (route) return { route, seed };
+  // Repli §6.5 : fixture figé (calcul instantané, aucune attente routeur).
+  const fixture = await loadFixtureJourney();
+  if (!fixture) {
     throw new GameError(
       "Impossible de générer un itinéraire 1 pour ce périmètre/difficulté",
       503,
     );
   }
-  return { route, seed };
+  return {
+    route: {
+      routeIndex: 1,
+      originCityId: fixture.originCityId,
+      destCityId: fixture.destCityId,
+      journey: fixture.journey,
+      totalDurationMin: fixture.journey.totalDurationMin,
+    },
+    seed,
+  };
 }
 
 /* ---------- Création / reprise ---------- */

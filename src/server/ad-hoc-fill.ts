@@ -70,12 +70,23 @@ export async function buildGenEnv(
   };
 }
 
+/** Options de génération d'une route (deadline = génération « route 1 » rapide). */
+export interface GenRouteOpts {
+  /** Délai total max (ms) pour produire la route ; null = pas de deadline. */
+  deadlineMs?: number;
+  /** Timeout par appel routeur (ms). */
+  callTimeoutMs?: number;
+  /** Nombre de paires seedées essayées EN PARALLÈLE (mode deadline). */
+  speculative?: number;
+}
+
 /** Planifie et vérifie la paire, comme generateDailyChallenge (M2). */
 export async function planPair(
   env: GenEnv,
   origin: (typeof env.cache.cities)[number],
   dest: (typeof env.cache.cities)[number],
   allowAir: boolean,
+  opts: { callTimeoutMs?: number; deadline?: number } = {},
 ): Promise<{ journey: StoredAdHocRoute["journey"]; totalDurationMin: number } | null> {
   // Résolutions géocodées indépendantes : en parallèle (un aller-retour de moins
   // sur le chemin critique de la génération).
@@ -91,16 +102,78 @@ export async function planPair(
       airports: env.airports,
       dateKey: env.dateKey,
       allowAir,
+      callTimeoutMs: opts.callTimeoutMs,
+      deadline: opts.deadline,
     },
   );
   if (!planned.verified.ok) return null;
   return { journey: planned.journey, totalDurationMin: planned.journey.totalDurationMin };
 }
 
-/** Génère l'itinéraire `slot` : paires seedées vérifiées, puis tirage aléatoire. */
-export async function generateAdHocRoute(env: GenEnv, slot: number): Promise<StoredAdHocRoute | null> {
+/** Construit la route stockée à partir d'une paire planifiée. */
+function toStoredRoute(
+  slot: number,
+  pair: { origin: { id: string }; dest: { id: string } },
+  planned: { journey: StoredAdHocRoute["journey"]; totalDurationMin: number },
+): StoredAdHocRoute {
+  return {
+    routeIndex: slot,
+    originCityId: pair.origin.id,
+    destCityId: pair.dest.id,
+    journey: planned.journey,
+    totalDurationMin: planned.totalDurationMin,
+  };
+}
+
+/**
+ * Génère l'itinéraire `slot`. Sans deadline : paires seedées vérifiées une à
+ * une (comportement historique), puis tirage aléatoire. AVEC deadlineMs :
+ * plusieurs paires seedées sont essayées EN PARALLÈLE (spéculatif) et l'on
+ * garde la première de l'ordre des essais qui réussit — même résultat que le
+ * séquentiel, mais en un temps borné par la deadline (repli : null).
+ */
+export async function generateAdHocRoute(
+  env: GenEnv,
+  slot: number,
+  opts: GenRouteOpts = {},
+): Promise<StoredAdHocRoute | null> {
   const isRef = (id: string) => env.cache.clusters.isRef(id);
   const seedKey = env.seed + "#r" + slot;
+
+  if (opts.deadlineMs != null) {
+    const deadline = Date.now() + opts.deadlineMs;
+    const n = Math.min(opts.speculative ?? 4, 8);
+    const pairs: Array<{ attempt: number; origin: (typeof env.cache.cities)[number]; dest: (typeof env.cache.cities)[number]; allowAir: boolean }> = [];
+    for (let attempt = 0; attempt < n; attempt++) {
+      const pair = selectAdHocPair(env.cache.cities, seedKey, env.filter, env.minPop, attempt, {
+        isRef,
+        exclude: env.exclude,
+      });
+      if (pair) pairs.push({ attempt, ...pair });
+    }
+    const settled = await Promise.race([
+      Promise.allSettled(
+        pairs.map((p) =>
+          planPair(env, p.origin, p.dest, p.allowAir, {
+            callTimeoutMs: opts.callTimeoutMs,
+            deadline,
+          }).then((planned) => (planned ? { p, planned } : null)),
+        ),
+      ),
+      // Garde-fou dur : même si un routeur factice ignore le timeout, on rend
+      // la main à la deadline (+petite marge).
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), opts.deadlineMs! + 250)),
+    ]);
+    if (settled === null) return null;
+    const ok = settled
+      .map((r, i) => (r.status === "fulfilled" && r.value ? { attempt: pairs[i]!.attempt, value: r.value } : null))
+      .filter((x): x is { attempt: number; value: { p: (typeof pairs)[number]; planned: { journey: StoredAdHocRoute["journey"]; totalDurationMin: number } } } => x !== null)
+      .sort((a, b) => a.attempt - b.attempt);
+    if (ok.length === 0) return null;
+    const first = ok[0]!;
+    return toStoredRoute(slot, first.value.p, first.value.planned);
+  }
+
   // 1) Paires déterministes (seed), vérifiées une à une (comme le quotidien).
   for (let attempt = 0; attempt < 8; attempt++) {
     const pair = selectAdHocPair(
@@ -114,15 +187,7 @@ export async function generateAdHocRoute(env: GenEnv, slot: number): Promise<Sto
     if (!pair) break;
     try {
       const planned = await planPair(env, pair.origin, pair.dest, pair.allowAir);
-      if (planned) {
-        return {
-          routeIndex: slot,
-          originCityId: pair.origin.id,
-          destCityId: pair.dest.id,
-          journey: planned.journey,
-          totalDurationMin: planned.totalDurationMin,
-        };
-      }
+      if (planned) return toStoredRoute(slot, pair, planned);
     } catch {
       // paire sans itinéraire : on essaie la suivante
     }

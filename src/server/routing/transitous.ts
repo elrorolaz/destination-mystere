@@ -73,6 +73,8 @@ export interface Router {
     to: TransitEndpoint,
     timeIso: string,
     numItineraries?: number,
+    /** Timeout de CET appel (ms) — permet de borner une génération par un délai global. */
+    timeoutMs?: number,
   ): Promise<RouterItinerary[]>;
 }
 
@@ -367,13 +369,17 @@ export class TransitousRouter implements Router {
   // On cache la PROMESSE pour dédupliquer aussi les appels concurrents.
   private readonly geocodeAllCache = new Map<string, Promise<Array<TransitEndpoint & { type?: string }>>>();
   private readonly geocodeCache = new Map<string, Promise<TransitEndpoint | null>>();
-  constructor(private readonly baseUrl: string = TRANSITOUS_BASE_URL) {}
+  constructor(
+    private readonly baseUrl: string = TRANSITOUS_BASE_URL,
+    private readonly defaultTimeoutMs: number = REQUEST_TIMEOUT_MS,
+  ) {}
 
   async plan(
     from: TransitEndpoint,
     to: TransitEndpoint,
     timeIso: string,
     numItineraries = 8,
+    timeoutMs?: number,
   ): Promise<RouterItinerary[]> {
     const params = new URLSearchParams({
       fromPlace: from.lat + "," + from.lng,
@@ -383,7 +389,7 @@ export class TransitousRouter implements Router {
       passengers: "0", // vélos non pris en compte
     });
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs ?? this.defaultTimeoutMs);
     try {
       const res = await fetch(this.baseUrl + "/api/v1/plan?" + params.toString(), {
         headers: { Accept: "application/json", "User-Agent": BROWSER_UA },

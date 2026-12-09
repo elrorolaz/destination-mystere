@@ -44,6 +44,10 @@ export interface VerifyOptions {
    * un appel routeur. Absent → verifyJourney refait l'appel elle-même.
    */
   directItineraries?: RouterItinerary[];
+  /** Timeout par appel routeur (ms) — pour borner la vérification dans un délai global. */
+  callTimeoutMs?: number;
+  /** Deadline global (epoch ms) : au-delà, la vérification échoue vite. */
+  deadline?: number;
 }
 
 /** Concurrence des re-jeux de legs auprès du routeur (appels indépendants). */
@@ -162,7 +166,19 @@ export async function verifyJourney(
     const legTime = Number.isFinite(parsed)
       ? new Date(parsed - 5 * 60000).toISOString().replace(/\.\d{3}Z$/, "Z")
       : timeIso;
-    const plans = await router.plan(from, to, legTime, 5);
+    // Borne par appel = min(timeout demandé, temps restant avant la deadline).
+    const remaining = opts.deadline ? opts.deadline - Date.now() : Infinity;
+    if (remaining <= 0) {
+      segReasons.push("segment " + s.index + " : délai de vérification dépassé");
+      return segReasons;
+    }
+    const timeoutMs =
+      opts.callTimeoutMs != null
+        ? Math.min(opts.callTimeoutMs, remaining)
+        : remaining === Infinity
+          ? undefined
+          : Math.max(1, Math.floor(remaining));
+    const plans = await router.plan(from, to, legTime, 5, timeoutMs);
     const matching = plans.flatMap((it) => it.legs).filter((l) => {
       if (l.kind !== s.kind) return false;
       if (s.lineOrCarrier && normLine(l.lineOrCarrier) !== normLine(s.lineOrCarrier)) return false;
@@ -202,7 +218,9 @@ export async function verifyJourney(
    * itinéraires (opts.directItineraries) au lieu de re-faire l'appel. */
   const directPlans =
     opts.directItineraries ??
-    (await router.plan(endpoints.origin, endpoints.dest, timeIso, 8)).filter((it) => it.legs.length > 0);
+    (await router.plan(endpoints.origin, endpoints.dest, timeIso, 8, opts.callTimeoutMs)).filter(
+      (it) => it.legs.length > 0,
+    );
   const bestDirect = selectItinerary(directPlans);
   if (bestDirect) {
     const hasAir = segs.some((s) => s.kind === "air");

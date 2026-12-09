@@ -59,6 +59,10 @@ export interface PlanOptions {
   allowAir?: boolean;
   /** Désactive la vérification (tests). */
   verify?: boolean;
+  /** Timeout par appel routeur (ms) — borner la planification dans un délai global. */
+  callTimeoutMs?: number;
+  /** Deadline global de la planification (epoch ms) : dépassée → erreur « délai dépassé ». */
+  deadline?: number;
 }
 
 export interface PlannedJourney {
@@ -130,6 +134,7 @@ async function accessToAirport(
   origin: TransitEndpoint,
   airport: AirportPick,
   timeIso: string,
+  timeoutMs?: number,
 ): Promise<RouterLeg[] | null> {
   const label = airportCityLabel(airport) + " (" + airport.iata + ")";
   const coord: [number, number] = [airport.lat, airport.lng];
@@ -140,7 +145,7 @@ async function accessToAirport(
   const candidates = await airportEndpointCandidates(router, airport);
   const results = await Promise.all(
     candidates.map(async (ep) => {
-      const best = selectItinerary(await router.plan(origin, ep, timeIso, 5));
+      const best = selectItinerary(await router.plan(origin, ep, timeIso, 5, timeoutMs));
       if (best && !absurdAccess(best)) {
         const legs = [...best.legs];
         const endPt = lastPointOf(best);
@@ -163,6 +168,7 @@ async function accessFromAirport(
   airport: AirportPick,
   dest: TransitEndpoint,
   timeIso: string,
+  timeoutMs?: number,
 ): Promise<RouterLeg[] | null> {
   const label = airportCityLabel(airport) + " (" + airport.iata + ")";
   const coord: [number, number] = [airport.lat, airport.lng];
@@ -170,7 +176,7 @@ async function accessFromAirport(
   const candidates = await airportEndpointCandidates(router, airport);
   const results = await Promise.all(
     candidates.map(async (ep) => {
-      const best = selectItinerary(await router.plan(ep, dest, timeIso, 5));
+      const best = selectItinerary(await router.plan(ep, dest, timeIso, 5, timeoutMs));
       if (best && !absurdAccess(best)) {
         const legs = [...best.legs];
         const startPt = firstPointOf(best);
@@ -275,14 +281,52 @@ export async function planJourney(
   const numItineraries = opts.numItineraries ?? 8;
   const allowAir = opts.allowAir ?? true;
 
+  // Borne de temps : chaque appel routeur reçoit min(callTimeoutMs, temps
+  // restant avant la deadline) comme timeout, et chaque étape vérifie la
+  // deadline — la planification entière tient ainsi dans opts.deadline.
+  const deadline = opts.deadline;
+  const remainingMs = (): number => (deadline ? deadline - Date.now() : Infinity);
+  const callTimeout = (): number | undefined => {
+    const r = remainingMs();
+    if (r <= 0) throw new Error("planner : délai de génération dépassé");
+    if (opts.callTimeoutMs != null) return Math.max(1, Math.min(opts.callTimeoutMs, Math.floor(r)));
+    return r === Infinity ? undefined : Math.max(1, Math.floor(r));
+  };
+
+  /** Construit le journey d'un itinéraire + lance sa vérification (promise). */
+  const journeyAndVerify = (
+    it: RouterItinerary,
+  ): { journey: Journey; verified: Promise<VerificationReport> } => {
+    const rawSegments = itineraryToSegments(it);
+    const journey: Journey = {
+      totalDurationMin: rawSegments.reduce((a, s) => a + s.durationMin, 0),
+      segments: rawSegments,
+    };
+    const verified =
+      opts.verify === false
+        ? Promise.resolve({ ok: true, reasons: [] } as VerificationReport)
+        : // Le plan direct origine→destination est réutilisé pour le contrôle
+          // d'optimalité : un appel routeur de moins par paire essayée.
+          verifyJourney(journey, { origin, dest }, router, timeIso, airports, {
+            directItineraries: direct,
+            callTimeoutMs: opts.callTimeoutMs,
+            deadline,
+          });
+    return { journey, verified };
+  };
+
   // --- Candidat A : direct porte-à-porte (réel, GTFS).
   // Un itinéraire SANS leg ne décrit aucun trajet : écarté d'emblée (sinon il
   // pouvait être retenu et produire un journey vide / une navette depuis [0,0]).
-  const direct = (await router.plan(origin, dest, timeIso, numItineraries)).filter(
+  const direct = (await router.plan(origin, dest, timeIso, numItineraries, callTimeout())).filter(
     (it) => it.legs.length > 0,
   );
-  let best: RouterItinerary | null = selectItinerary(direct);
+  const directBest = selectItinerary(direct);
   let candidates = direct.length;
+  // La vérification du candidat direct DÉMARRE tout de suite, en parallèle de
+  // la construction du candidat avion : quand le direct gagne (cas fréquent),
+  // on économise une étape entière sur le chemin critique.
+  let chosen = directBest ? journeyAndVerify(directBest) : null;
 
   // --- Candidat B : départ → aéroport A → vol A→B → aéroport B → arrivée.
   // A = aéroport international MAJEUR le plus proche du DÉPART, B = le plus
@@ -301,8 +345,8 @@ export async function planJourney(
         // Accès aéroports : la méthode de calcul d'itinéraire est appliquée
         // DEUX FOIS — origine → aérogare A, puis aérogare B → arrivée.
         const [outLegs, inLegs] = await Promise.all([
-          accessToAirport(router, origin, fromA, timeIso),
-          accessFromAirport(router, toA, dest, timeIso),
+          accessToAirport(router, origin, fromA, timeIso, callTimeout()),
+          accessFromAirport(router, toA, dest, timeIso, callTimeout()),
         ]);
         if (outLegs && inLegs) {
           const flight = {
@@ -330,39 +374,28 @@ export async function planJourney(
             endTime: inLegs[inLegs.length - 1]?.endTime ?? timeIso,
             legs,
           };
-          if (!best || itineraryScore(airItin) < itineraryScore(best)) {
-            best = airItin;
+          if (!directBest || itineraryScore(airItin) < itineraryScore(directBest)) {
+            chosen = journeyAndVerify(airItin);
           }
         }
       }
     }
   }
 
-  if (!best) {
+  if (!chosen) {
     throw new Error(
       "planner : aucun itinéraire réaliste " + origin.name + " → " + dest.name + " (routeur " + router.name + ")",
     );
   }
 
-  const rawSegments = itineraryToSegments(best);
-  const journey: Journey = {
-    totalDurationMin: rawSegments.reduce((a, s) => a + s.durationMin, 0),
-    segments: rawSegments,
-  };
-  const verified: VerificationReport =
-    opts.verify === false
-      ? { ok: true, reasons: [] }
-      // Le plan direct origine→destination est réutilisé pour le contrôle
-      // d'optimalité : un appel routeur de moins par paire essayée.
-      : await verifyJourney(journey, { origin, dest }, router, timeIso, airports, {
-          directItineraries: direct,
-        });
+  const verified = await chosen.verified;
+  const journey = chosen.journey;
 
   // Nettoyage APRÈS vérification (la vérif rejoue chaque leg tel quel, les
   // correspondances de bordure comprises) : les legs à pied de 1–2 min en
   // début/fin (START → gare, gare → END) sont fondus dans le premier/dernier
   // tronçon de transport — le trajet affiché reste portes-à-portes.
-  journey.segments = mergeEdgeConnections(rawSegments);
+  journey.segments = mergeEdgeConnections(journey.segments);
 
   return { journey, source: router.name, candidates, verified };
 }
