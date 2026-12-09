@@ -1,9 +1,10 @@
 // Génération des matchs À LA DEMANDE (M6, spécification §1.5) : POST /api/match
 // reçoit le périmètre (scope), la difficulté et le nombre de tours choisis sur
-// /a-la-demande (transmis en query string à /jouer) ; les itinéraires sont
-// calculés À LA CRÉATION par le même planner + la même vérification que le
-// quotidien (M2), puis stockés dans AdHocMatch.routes — servis ensuite depuis
-// la base, jamais régénérés (§7).
+// /a-la-demande (transmis en query string à /jouer). Seule la route 1 est
+// calculée À LA CRÉATION (même planner + même vérification M2 que le quotidien)
+// pour répondre vite ; les routes 2..N sont calculées EN ARRIÈRE-PLAN pendant
+// la manche 1 (ad-hoc-fill.ts) puis stockées dans AdHocMatch.routes — servies
+// ensuite depuis la base, jamais régénérées par joueur (§7).
 //
 // Le périmètre filtre les villes UNIQUEMENT via SCOPE_FILTERS (scope-filters.ts)
 // : un filtre = prédicats départ/destination + tirage avion + bornes de
@@ -15,26 +16,22 @@
 
 import { Prisma } from "@prisma/client";
 import { db } from "../lib/db.ts";
-import { haversineKm } from "../lib/geo/haversine.ts";
 import { parisDateKey } from "../lib/paris-date.ts";
 import type { PublicChallengeState } from "../lib/game-types.ts";
-import {
-  minPopulationForDifficulty,
-  type OnDemandConfig,
-} from "../lib/on-demand.ts";
+import type { OnDemandConfig } from "../lib/on-demand.ts";
 import { loadFixtureJourney } from "./challenge-store.ts";
-import { getCitiesCache, type CityCache } from "./cities.ts";
-import { getMajorAirports } from "./dev-journey.ts";
 import {
   GameError,
   getActiveAdHocSession,
   getAdHocPublicState,
   type StoredAdHocRoute,
 } from "./game-service.ts";
-import { planJourney } from "./routing/planner.ts";
-import { defaultRouter, type Router } from "./routing/router.ts";
-import { resolveEndpoint } from "./routing/transitous.ts";
-import { SCOPE_FILTERS, selectAdHocPair, type ScopeFilter } from "./scope-filters.ts";
+import {
+  buildGenEnv,
+  generateAdHocRoute,
+  kickAdHocFill,
+} from "./ad-hoc-fill.ts";
+import type { Router } from "./routing/router.ts";
 
 /** Limite de créations de matchs à la demande par invité et par jour (§7). */
 const MAX_CREATIONS_PER_DAY = 10;
@@ -66,142 +63,31 @@ export async function deleteAdHocSession(
 
 /* ---------- Génération d'un itinéraire (planner réel + vérification M2) ---------- */
 
-interface GenEnv {
-  cache: CityCache;
-  airports: Awaited<ReturnType<typeof getMajorAirports>>;
-  router: Router;
-  filter: ScopeFilter;
-  minPop: number;
-  seed: string;
-  dateKey: string;
-  exclude: ReadonlySet<string>;
-}
-
-/** Planifie et vérifie la paire, comme generateDailyChallenge (M2). */
-async function planPair(
-  env: GenEnv,
-  origin: (typeof env.cache.cities)[number],
-  dest: (typeof env.cache.cities)[number],
-  allowAir: boolean,
-): Promise<{ journey: StoredAdHocRoute["journey"]; totalDurationMin: number } | null> {
-  // Résolutions géocodées indépendantes : en parallèle (un aller-retour de moins
-  // sur le chemin critique de la génération).
-  const [originEp, destEp] = await Promise.all([
-    resolveEndpoint(env.router, origin, true),
-    resolveEndpoint(env.router, dest, dest.hasTrainStation),
-  ]);
-  const planned = await planJourney(
-    { ...originEp, country: origin.country },
-    { ...destEp, country: dest.country },
-    {
-      router: env.router,
-      airports: env.airports,
-      dateKey: env.dateKey,
-      allowAir,
-    },
-  );
-  if (!planned.verified.ok) return null;
-  return { journey: planned.journey, totalDurationMin: planned.journey.totalDurationMin };
-}
-
-/** Génère l'itinéraire `slot` : paires seedées vérifiées, puis tirage aléatoire. */
-async function generateAdHocRoute(env: GenEnv, slot: number): Promise<StoredAdHocRoute | null> {
-  const isRef = (id: string) => env.cache.clusters.isRef(id);
-  const seedKey = env.seed + "#r" + slot;
-  // 1) Paires déterministes (seed), vérifiées une à une (comme le quotidien).
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const pair = selectAdHocPair(
-      env.cache.cities,
-      seedKey,
-      env.filter,
-      env.minPop,
-      attempt,
-      { isRef, exclude: env.exclude },
+/**
+ * Génère UNIQUEMENT la route 1 du match (paires seedées vérifiées, puis tirage
+ * aléatoire) et renvoie la graine utilisée : les routes 2..N seront produites
+ * par le remplissage arrière-plan (ad-hoc-fill.ts) avec la même graine, donc
+ * exactement les mêmes itinéraires qu'une génération d'un bloc.
+ */
+async function generateFirstAdHocRoute(
+  config: OnDemandConfig,
+  opts: { router?: Router } = {},
+): Promise<{ route: StoredAdHocRoute; seed: string }> {
+  const seed = crypto.randomUUID();
+  const env = await buildGenEnv(config, seed, opts);
+  const route = await generateAdHocRoute(env, 1);
+  if (!route) {
+    throw new GameError(
+      "Impossible de générer un itinéraire 1 pour ce périmètre/difficulté",
+      503,
     );
-    if (!pair) break;
-    try {
-      const planned = await planPair(env, pair.origin, pair.dest, pair.allowAir);
-      if (planned) {
-        return {
-          routeIndex: slot,
-          originCityId: pair.origin.id,
-          destCityId: pair.dest.id,
-          journey: planned.journey,
-          totalDurationMin: planned.totalDurationMin,
-        };
-      }
-    } catch {
-      // paire sans itinéraire : on essaie la suivante
-    }
   }
-  // 2) Repli : tirage aléatoire (toujours paramétré par le filtre du périmètre).
-  const rand = Math.random;
-  const origins = env.cache.cities.filter((c) => env.filter.origin(c) && isRef(c.id));
-  const dests = env.cache.cities.filter(
-    (c) => env.filter.destination(c) && c.population >= env.minPop && isRef(c.id),
-  );
-  if (origins.length === 0 || dests.length === 0) return null;
-  const allowAir = env.filter.allowAirDraw(rand);
-  const minKm = env.filter.minKm(allowAir);
-  const maxKm = env.filter.maxKm(allowAir);
-  for (let attempt = 0; attempt < 14; attempt++) {
-    const origin = origins[Math.floor(rand() * origins.length)];
-    const dest = dests[Math.floor(rand() * dests.length)];
-    if (!origin || !dest || dest.id === origin.id) continue;
-    if (env.exclude.has(origin.id + ">" + dest.id)) continue;
-    const km = haversineKm(origin.lat, origin.lng, dest.lat, dest.lng);
-    if (km < minKm || km > maxKm) continue;
-    try {
-      const planned = await planPair(env, origin, dest, allowAir);
-      if (planned) {
-        return {
-          routeIndex: slot,
-          originCityId: origin.id,
-          destCityId: dest.id,
-          journey: planned.journey,
-          totalDurationMin: planned.totalDurationMin,
-        };
-      }
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
-
-/** Génère les `rounds` itinéraires du match (paires distinctes, vérifiés). */
-async function generateAdHocRoutes(config: OnDemandConfig): Promise<StoredAdHocRoute[]> {
-  const cache = await getCitiesCache();
-  if (!cache) throw new GameError("Aucune ville en base (npm run data:import)", 503);
-  const filter = SCOPE_FILTERS[config.scope];
-  const env: GenEnv = {
-    cache,
-    airports: await getMajorAirports(),
-    router: defaultRouter(),
-    filter,
-    minPop: minPopulationForDifficulty(config.difficulty),
-    seed: crypto.randomUUID(),
-    dateKey: parisDateKey(),
-    exclude: new Set<string>(),
-  };
-  const routes: StoredAdHocRoute[] = [];
-  for (let slot = 1; slot <= config.rounds; slot++) {
-    const route = await generateAdHocRoute(env, slot);
-    if (!route) {
-      throw new GameError(
-        "Impossible de générer un itinéraire " + slot + " pour ce périmètre/difficulté",
-        503,
-      );
-    }
-    env.exclude = new Set([...env.exclude, route.originCityId + ">" + route.destCityId]);
-    routes.push(route);
-  }
-  return routes;
+  return { route, seed };
 }
 
 /* ---------- Création / reprise ---------- */
 
-/** Crée la session ON_DEMAND + la 1ʳᵉ manche du match, renvoie l'état public. */
+/** Crée la session ON_DEMAND + la 1ʳᵉ manche du match ; renvoie l'état public et l'id du match. */
 async function startAdHocSession(
   guestKey: string,
   matchData: {
@@ -212,7 +98,7 @@ async function startAdHocSession(
     seed: string;
     routes: StoredAdHocRoute[];
   },
-): Promise<PublicChallengeState> {
+): Promise<{ state: PublicChallengeState; matchId: string }> {
   const match = await db.adHocMatch.create({
     data: {
       guestKey,
@@ -236,7 +122,7 @@ async function startAdHocSession(
   await db.routeSession.create({
     data: { sessionId: session.id, routeIndex: 1, status: "ACTIVE" },
   });
-  return getAdHocPublicState(guestKey);
+  return { state: await getAdHocPublicState(guestKey), matchId: match.id };
 }
 
 /**
@@ -247,7 +133,7 @@ async function startAdHocSession(
 export async function createAdHocMatch(
   guestKey: string,
   config: OnDemandConfig,
-  opts: { fresh?: boolean } = {},
+  opts: { fresh?: boolean; router?: Router } = {},
 ): Promise<PublicChallengeState> {
   const existing = await getActiveAdHocSession(guestKey);
   const sameConfig =
@@ -276,19 +162,24 @@ export async function createAdHocMatch(
   rec.count++;
   creationsByGuest.set(guestKey, rec);
 
-  // Générer les itinéraires AVANT de supprimer l'ancien match : si la
-  // génération échoue (routeur indisponible…), l'erreur est renvoyée mais le
-  // match en cours est CONSERVÉ au lieu de laisser l'invité sans rien.
-  const routes = await generateAdHocRoutes(config);
+  // Génération PROGRESSIVE : seule la route 1 est calculée maintenant (la
+  // réponse part vite) ; les routes 2..N sont générées en arrière-plan pendant
+  // la manche 1 (kickAdHocFill) et stockées au fur et à mesure dans
+  // AdHocMatch.routes. La génération de la route 1 a lieu AVANT de supprimer
+  // l'ancien match : si elle échoue, l'erreur est renvoyée mais le match en
+  // cours est CONSERVÉ.
+  const { route, seed } = await generateFirstAdHocRoute(config, opts);
   if (existing) await deleteAdHocSession(existing.id, existing.adHocMatchId);
-  return startAdHocSession(guestKey, {
+  const { state, matchId } = await startAdHocSession(guestKey, {
     scope: config.scope,
     difficulty: config.difficulty,
     rounds: config.rounds,
     showDistance: config.showDistance,
-    seed: crypto.randomUUID(),
-    routes,
+    seed,
+    routes: [route],
   });
+  kickAdHocFill(matchId);
+  return state;
 }
 
 /**
@@ -304,7 +195,7 @@ export async function createTutorialMatch(guestKey: string): Promise<PublicChall
   if (existing) await deleteAdHocSession(existing.id, existing.adHocMatchId);
   const fixture = await loadFixtureJourney();
   if (!fixture) throw new GameError("Tutoriel indisponible pour le moment", 503);
-  return startAdHocSession(guestKey, {
+  const { state } = await startAdHocSession(guestKey, {
     scope: "tutorial",
     difficulty: "normal",
     rounds: 1,
@@ -320,4 +211,5 @@ export async function createTutorialMatch(guestKey: string): Promise<PublicChall
       },
     ],
   });
+  return state;
 }

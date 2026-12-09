@@ -28,6 +28,7 @@ import {
   type OnDemandDifficulty,
 } from "../lib/on-demand.ts";
 import { SCOPE_FILTERS } from "./scope-filters.ts";
+import { ensureAdHocRoutesUpTo, kickAdHocFill } from "./ad-hoc-fill.ts";
 import { distanceBandFor } from "../lib/format/distance-band.ts";
 import { unlockedHints } from "./hints.ts";
 import {
@@ -370,7 +371,13 @@ export async function matchContextForSession(session: SessionRef): Promise<Match
     const match = await db.adHocMatch.findUnique({ where: { id: session.adHocMatchId } });
     if (!match) throw new GameError("Match à la demande introuvable", 404);
     const stored = match.routes as unknown as StoredAdHocRoute[];
-    const routeCount = stored.length;
+    // Génération progressive : routeCount = nombre de manches PRévU (match.rounds),
+    // pas seulement les routes déjà calculées — les manches manquantes restent
+    // PENDING côté client. Le remplissage arrière-plan est (re)déclenché à
+    // chaque lecture : ainsi, même si le process a été recyclé (serverless),
+    // les routes 2..N continuent d'être calculées pendant la manche 1.
+    const routeCount = match.rounds > 0 ? match.rounds : stored.length;
+    if (stored.length < routeCount) kickAdHocFill(match.id);
     const floor = minPopulationForDifficulty(match.difficulty as OnDemandDifficulty);
     // Filtre de périmètre : pays des villes éligibles (ScopeFilter paramétré).
     const scopeFilter =
@@ -630,8 +637,9 @@ export async function submitAdHocGuess(
 
 /**
  * Passe à l'itinéraire suivant du match d'une session (bouton « Itinéraire
- * suivant »). La manche courante doit être terminée ; l'itinéraire suivant
- * existe déjà (tous les itinéraires du match ont été calculés à la création).
+ * suivant »). La manche courante doit être terminée. Match à la demande :
+ * l'itinéraire suivant est normalement déjà stocké (généré en arrière-plan
+ * pendant la manche précédente) ; sinon il est généré maintenant (await).
  */
 async function nextRouteInSession(
   session: SessionRef,
@@ -650,7 +658,15 @@ async function nextRouteInSession(
   }
 
   const next = routeIndex + 1;
-  const route = await ctx.routeAt(next);
+  let route = await ctx.routeAt(next);
+  if (!route && session.mode === "ON_DEMAND" && session.adHocMatchId) {
+    // Génération progressive : la route suivante n'est pas encore stockée
+    // (l'arrière-plan n'a pas encore abouti) → on l'attend maintenant, en
+    // synchrone, avant de changer de manche.
+    await ensureAdHocRoutesUpTo(session.adHocMatchId, next);
+    const freshCtx = await matchContextForSession(session);
+    route = await freshCtx.routeAt(next);
+  }
   if (!route) throw new GameError("Itinéraire suivant indisponible", 503);
   await db.gameSession.update({
     where: { id: session.id },

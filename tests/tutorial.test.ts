@@ -22,7 +22,7 @@ describe("tutorialPanelsFor — démarrage", () => {
     expect(panels.map((p) => p.key)).toEqual(["start"]);
     expect(panels[0]!.body).toContain("ville de départ");
     expect(panels[0]!.body).toContain("durée");
-    expect(panels[0]!.body).toContain("6 essais");
+    expect(panels[0]!.body).toContain("essais restants");
   });
 
   it("n'affiche plus le panneau de démarrage après la 1ʳᵉ tentative", () => {
