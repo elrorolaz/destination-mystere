@@ -17,8 +17,9 @@ export type OnDemandDifficulty = "easy" | "normal" | "hard";
  * Empreinte carbone (choix des modes de transport autorisés) :
  * - "unconstrained" : tous les modes, avion compris (« sans contraintes ») ;
  * - "no-air"        : tous les modes SAUF l'avion (« pas d'avion ») ;
- * - "minimal"       : pas d'avion + pas de bus longue distance (bus de ville
- *                     autorisés) — « empreinte minimale ».
+ * - "minimal"       : « empreinte minimale » — train (toute durée) et
+ *                     transports en commun de moins de 2 h UNIQUEMENT :
+ *                     pas d'avion, pas d'autocar (bus longue distance ≥ 2 h).
  * Le périmètre France impose "minimal" (100 % rail de toute façon) ; l'option
  * n'est sélectionnable que pour le périmètre Europe.
  */
@@ -103,7 +104,11 @@ export const CARBON_OPTIONS: readonly {
 }[] = [
   { value: "unconstrained", label: "Sans contraintes", desc: "Tous les modes de transport, avion compris." },
   { value: "no-air", label: "Pas d'avion", desc: "Tous les modes sauf l'avion." },
-  { value: "minimal", label: "Empreinte minimale", desc: "Pas d'avion, pas de bus longue distance (bus de ville autorisés)." },
+  {
+    value: "minimal",
+    label: "Empreinte minimale",
+    desc: "Train et transports en commun de moins de 2 h uniquement — pas d'avion, pas d'autocar.",
+  },
 ];
 
 /**

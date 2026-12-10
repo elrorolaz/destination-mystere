@@ -88,7 +88,8 @@ export interface SelectAdHocOptions {
   exclude?: ReadonlySet<string>;
   /**
    * Empreinte carbone choisie : "unconstrained" autorise le tirage avion ;
-   * "no-air" et "minimal" interdisent l'avion (jamais de vol).
+   * "no-air" et "minimal" interdisent l'avion (jamais de vol). « minimal »
+   * exclut en outre tout tronçon non ferroviaire de 2 h ou plus (autocar).
    */
   carbon?: CarbonOption;
 }

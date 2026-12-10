@@ -144,9 +144,10 @@ export interface SegmentTrace {
   /** Itinéraire d'origine (1..3) quand plusieurs itinéraires sont tracés. */
   routeIndex?: number;
   /**
-   * Vrai si la géométrie suit une infrastructure réelle : voies ferrées
-   * OpenStreetMap pour rail/urban, arc aérien pour air. Faux pour une ligne
-   * droite indicative (correspondance ou repli).
+   * Vrai si la géométrie suit une infrastructure réelle : voies ferrées pour
+   * le rail, routes pour bus/autocar, voies urbaines pour l'urbain (géométrie
+   * GTFS du leg ou OpenStreetMap), arc aérien pour air. Faux pour une courbe
+   * de repli indicative (correspondance ou repli lisse).
    */
   followsTracks: boolean;
   geometry: Array<[number, number]>;

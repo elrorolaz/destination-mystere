@@ -16,7 +16,7 @@ const KIND_EMOJI: Record<string, string> = {
   urban: "🚇",
   air: "✈️",
   connection: "🚶",
-  intercity_bus: "🚌",
+  intercity_bus: "🚍",
 };
 
 export default function EndScreen({
@@ -161,8 +161,8 @@ export default function EndScreen({
 
         <p className="dm-seg-note">
           {followsTracks
-            ? "Sur la carte : le trajet suit les voies ferrées réelles (OpenStreetMap ou géométrie du réseau GTFS) ; l'arc aérien est illustratif."
-            : "Tracé indicatif : infrastructure ferroviaire indisponible, lignes droites."}
+            ? "Sur la carte : le trajet suit les infrastructures réelles (voies ferrées pour le train, routes pour bus et autocar — OpenStreetMap ou géométrie GTFS) ; l'arc aérien est illustratif."
+            : "Tracé indicatif : infrastructure indisponible, courbes douces."}
         </p>
         <p className="dm-end-tip">
           💡 Clique sur la carte pour masquer ce panneau et voir l&apos;itinéraire.

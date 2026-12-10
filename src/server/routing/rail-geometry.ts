@@ -1,13 +1,15 @@
-// Tracé de fin de partie qui suit les voies ferrées réelles (M3).
+// Tracé de fin de partie qui suit les infrastructures réelles (M3+).
 //
-// Principe : les segments rail/urban du journey portent des coordonnées
-// d'extrémités (fromCoord/toCoord, voir routing/types.ts). On interroge
-// OpenStreetMap (Overpass) pour récupérer les voies ferrées du corridor, on
-// construit un graphe (nœuds = points de géométrie partagés entre voies,
-// arêtes = tronçons), puis on cherche le plus court chemin entre les deux
-// extrémités (Dijkstra). Repli : ligne droite si Overpass est indisponible,
-// si le graphe est déconnecté ou si le chemin est aberrant (> 4 × la
-// distance à vol d'oiseau).
+// Principe : les segments du journey portent des coordonnées d'extrémités
+// (fromCoord/toCoord, voir routing/types.ts). On interroge OpenStreetMap
+// (Overpass) pour récupérer l'infrastructure du corridor SELON LE PROFIL du
+// segment — voies ferrées pour un train (« rail »), voies urbaines
+// (métro/tram) ET routes pour un transport urbain (« urban »), routes pour un
+// autocar (« road ») — on construit un graphe (nœuds = points de géométrie
+// partagés, arêtes = tronçons), puis on cherche le plus court chemin entre
+// les deux extrémités (Dijkstra). Repli : courbe lisse si Overpass est
+// indisponible, si le graphe est déconnecté ou si le chemin est aberrant
+// (> 4 × la distance à vol d'oiseau).
 
 import { haversineKm } from "../../lib/geo/haversine.ts";
 
@@ -312,6 +314,13 @@ export function airArc(from: LatLon, to: LatLon, steps = 48): LatLon[] {
 
 /* ---------- Overpass (OpenStreetMap) ---------- */
 
+/**
+ * Profil d'infrastructure d'un segment : « rail » = voies ferrées (train),
+ * « urban » = voies de métro/tram + routes (transport en commun de ville),
+ * « road » = routes (bus, autocar longue distance).
+ */
+export type InfraProfile = "rail" | "urban" | "road";
+
 const OVERPASS_ENDPOINTS = [
   process.env.OVERPASS_URL,
   "https://overpass-api.de/api/interpreter",
@@ -337,12 +346,12 @@ function corridor(from: LatLon, to: LatLon): Bbox {
   };
 }
 
-/** Voies ferrées du corridor : rail, RER, métro, tram (hors triage/sillage). */
-async function fetchRailWays(bbox: Bbox): Promise<RawWay[] | null> {
-  const query =
-    '[out:json][timeout:25];' +
-    'way["railway"~"^(rail|light_rail|subway|tram|narrow_gauge)$"]' +
-    '["service"!~"^(siding|yard|spur|crossover)$"]' +
+/** Routes empruntables par un bus/autocar (hors chemins piétons/cycles…). */
+const ROAD_EXCLUDE = "^(footway|cycleway|path|pedestrian|steps|bridleway|track|corridor|raceway|proposed|construction)$";
+
+/** Requête Overpass du profil : voies ferrées et/ou routes du corridor. */
+function infraQuery(bbox: Bbox, profile: InfraProfile): string {
+  const box =
     "(" +
     bbox.south.toFixed(4) +
     "," +
@@ -351,8 +360,29 @@ async function fetchRailWays(bbox: Bbox): Promise<RawWay[] | null> {
     bbox.north.toFixed(4) +
     "," +
     bbox.east.toFixed(4) +
-    ");" +
-    "out geom;";
+    ")";
+  const filters: string[] = [];
+  if (profile === "rail") {
+    // Voies ferrées de train (hors voies de service).
+    filters.push(
+      'way["railway"~"^(rail|light_rail|narrow_gauge)$"]["service"!~"^(siding|yard|spur|crossover)$"]' + box,
+    );
+  } else {
+    if (profile === "urban") {
+      // Voies urbaines ferrées (métro, tram, light rail).
+      filters.push(
+        'way["railway"~"^(subway|tram|light_rail)$"]["service"!~"^(siding|yard|spur|crossover)$"]' + box,
+      );
+    }
+    // Routes (bus de ville pour « urban », autocar pour « road »).
+    filters.push('way["highway"]["highway"!~"' + ROAD_EXCLUDE + '"]' + box);
+  }
+  return "[out:json][timeout:25];(" + filters.join(";") + ");out geom;";
+}
+
+/** Infrastructures du corridor selon le profil : voies ferrées et/ou routes. */
+async function fetchInfraWays(bbox: Bbox, profile: InfraProfile): Promise<RawWay[] | null> {
+  const query = infraQuery(bbox, profile);
   for (const endpoint of OVERPASS_ENDPOINTS) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20000);
@@ -401,18 +431,20 @@ export interface RailPathResult {
 }
 
 /**
- * Tracé d'un segment rail/urban entre deux points : suit les voies ferrées
- * réelles ; repli sur la ligne droite si l'infrastructure est indisponible.
+ * Tracé d'un segment entre deux points en suivant l'infrastructure réelle du
+ * profil demandé (voies ferrées pour « rail », routes pour « road », voies
+ * urbaines + routes pour « urban ») ; repli sur la ligne droite si
+ * l'infrastructure est indisponible.
  */
-export async function railPath(from: LatLon, to: LatLon): Promise<RailPathResult> {
+export async function infraPath(from: LatLon, to: LatLon, profile: InfraProfile): Promise<RailPathResult> {
   const cacheKey =
-    from[0].toFixed(4) + "," + from[1].toFixed(4) + ">" + to[0].toFixed(4) + "," + to[1].toFixed(4);
+    profile + ":" + from[0].toFixed(4) + "," + from[1].toFixed(4) + ">" + to[0].toFixed(4) + "," + to[1].toFixed(4);
   const hit = geometryCache.get(cacheKey);
   if (hit && Date.now() - hit.at < GEOMETRY_TTL_MS) {
     return { geometry: hit.path, followsTracks: true };
   }
 
-  const ways = await fetchRailWays(corridor(from, to));
+  const ways = await fetchInfraWays(corridor(from, to), profile);
   if (ways) {
     const graph = buildRailGraph(ways);
     const startKey = nearestNode(graph, from);
@@ -431,4 +463,9 @@ export async function railPath(from: LatLon, to: LatLon): Promise<RailPathResult
     }
   }
   return { geometry: [from, to], followsTracks: false };
+}
+
+/** Tracé ferroviaire d'un segment rail entre deux points (profil « rail »). */
+export async function railPath(from: LatLon, to: LatLon): Promise<RailPathResult> {
+  return infraPath(from, to, "rail");
 }

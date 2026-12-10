@@ -10,6 +10,7 @@
 // bascule alors sur l'estimation paramétrique.
 
 import { normalizeLineLabel } from "./line-names.ts";
+import { LONG_BUS_MIN_MIN } from "./transitous.ts";
 import type { JourneySegment } from "./types.ts";
 
 const SNCF_BASE_URL = "https://api.sncf.com/v1/coverage/sncf";
@@ -119,12 +120,25 @@ export function normalizeNavitiaJourney(journey: NavitiaJourney): JourneySegment
       .filter((n): n is string => typeof n === "string" && n.length > 0);
     // stop_date_times inclut les extrémités : on ne garde que l'intérieur.
     const inner = stops.slice(1, Math.max(1, stops.length - 1));
+    // Autocar : physical mode « Car »/« Coach », ou un Bus de 2 h ou plus
+    // → catégorie « intercity_bus » (jamais « transports urbains »).
+    let kind: JourneySegment["kind"] = isTransport
+      ? kindFromPhysicalMode(section.physical_mode?.name, section.mode)
+      : "connection";
+    let modeDetail = isTransport
+      ? (section.display_informations?.physical_mode?.name ?? section.physical_mode?.name ?? "Transport")
+      : "Correspondance";
+    if (isTransport && kind === "urban") {
+      const pm = (section.physical_mode?.name ?? section.mode ?? "").toLowerCase();
+      if (/^(car|coach|autocar)$/.test(pm) || (pm.includes("bus") && durationMin >= LONG_BUS_MIN_MIN)) {
+        kind = "intercity_bus";
+        modeDetail = "Autocar";
+      }
+    }
     segments.push({
       index: index++,
-      kind: isTransport ? kindFromPhysicalMode(section.physical_mode?.name, section.mode) : "connection",
-      modeDetail: isTransport
-        ? (section.display_informations?.physical_mode?.name ?? section.physical_mode?.name ?? "Transport")
-        : "Correspondance",
+      kind,
+      modeDetail,
       lineOrCarrier: isTransport ? lineLabelOf(section) : "",
       durationMin,
       from,

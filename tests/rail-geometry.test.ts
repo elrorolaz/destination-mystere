@@ -1,7 +1,7 @@
 // Graphe ferroviaire et géométries de tracé (M3) : fusion des nœuds,
 // plus court chemin, simplification, arc aérien.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   airArc,
   buildRailGraph,
@@ -122,5 +122,109 @@ describe("smoothArc (repli lisse quand le tracé ferroviaire est indisponible)",
     const from: [number, number] = [49.0, 2.0];
     const to: [number, number] = [41.0, 28.0];
     expect(airArc(from, to, 16)).toEqual(smoothArc(from, to, 16, 0.15));
+  });
+});
+
+describe("infraPath — profil d'infrastructure (rail / urban / road) via Overpass", () => {
+  it("le profil « road » interroge les ROUTES (highway) et suit la route réelle", async () => {
+    const { infraPath } = await import("../src/server/routing/rail-geometry.ts");
+    const queries: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = String(init?.body ?? "");
+        queries.push(decodeURIComponent(body.replace(/^data=/, "")));
+        // Une route (highway) serpente entre les deux extrémités.
+        return new Response(
+          JSON.stringify({
+            elements: [
+              {
+                type: "way",
+                id: 1,
+                geometry: [
+                  { lat: 10.0, lon: 20.0 },
+                  { lat: 10.01, lon: 20.015 }, // virage : écarté de la corde (> 30 m)
+                  { lat: 10.02, lon: 20.02 },
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+    try {
+      const res = await infraPath([10.0, 20.0], [10.02, 20.02], "road");
+      expect(res.followsTracks).toBe(true);
+      expect(res.geometry.length).toBeGreaterThanOrEqual(3); // la route à 3 points, pas une ligne droite
+      expect(queries.some((q) => q.includes('["highway"]'))).toBe(true); // requête sur les routes
+      expect(queries.some((q) => q.includes('["railway"~"^(rail|'))).toBe(false); // pas de voies ferrées
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("le profil « rail » n'interroge QUE les voies ferrées (une route seule ne suffit pas)", async () => {
+    const { infraPath } = await import("../src/server/routing/rail-geometry.ts");
+    const queries: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = String(init?.body ?? "");
+        queries.push(decodeURIComponent(body.replace(/^data=/, "")));
+        // Le mock ne renvoie que la requête reçue : si la requête porte sur
+        // les routes (highway), on renvoie une route ; sinon RIEN (pas de voie).
+        if (body.includes("highway")) {
+          return new Response(
+            JSON.stringify({
+              elements: [
+                {
+                  type: "way",
+                  id: 1,
+                  geometry: [
+                    { lat: 30.0, lon: 0.0 },
+                    { lat: 30.02, lon: 0.02 },
+                  ],
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ elements: [] }), { status: 200 });
+      }),
+    );
+    try {
+      const res = await infraPath([30.0, 0.0], [30.02, 0.02], "rail");
+      expect(res.followsTracks).toBe(false); // aucune voie ferrée → repli ligne droite
+      expect(res.geometry).toEqual([
+        [30.0, 0.0],
+        [30.02, 0.02],
+      ]);
+      expect(queries.every((q) => !q.includes('["highway"]'))).toBe(true); // jamais de routes en profil rail
+      expect(queries.some((q) => q.includes('["railway"~'))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("le profil « urban » interroge voies urbaines (tram/subway) ET routes", async () => {
+    const { infraPath } = await import("../src/server/routing/rail-geometry.ts");
+    const queries: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        queries.push(decodeURIComponent(String(init?.body ?? "").replace(/^data=/, "")));
+        return new Response(JSON.stringify({ elements: [] }), { status: 200 });
+      }),
+    );
+    try {
+      await infraPath([40.0, 5.0], [40.02, 5.02], "urban");
+      const all = queries.join("\n");
+      expect(all).toContain('["highway"]'); // routes (bus de ville)
+      expect(all).toContain("subway|tram|light_rail"); // voies urbaines ferrées
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

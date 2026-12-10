@@ -37,7 +37,19 @@ export interface TransitEndpoint {
   country?: string;
 }
 
-export type LegKind = "rail" | "urban" | "air" | "connection";
+export type LegKind = "rail" | "urban" | "intercity_bus" | "air" | "connection";
+
+/**
+ * Durée (min) à partir de laquelle un leg BUS est un AUTOCAR (bus longue
+ * distance, ex. FlixBus) et non plus un transport en commun de courte
+ * distance : 2 h de trajet.
+ */
+export const LONG_BUS_MIN_MIN = 120;
+
+/** true si le leg est un bus longue distance (mode BUS et durée ≥ LONG_BUS_MIN_MIN). */
+export function isLongDistanceBus(mode: string | undefined, durationMin: number): boolean {
+  return (mode ?? "").toUpperCase() === "BUS" && durationMin >= LONG_BUS_MIN_MIN;
+}
 
 export interface RouterLeg {
   mode: string; // mode MOTIS brut (HIGHSPEED_RAIL, SUBWAY, WALK…)
@@ -169,6 +181,17 @@ export function kindOfMotisLeg(mode: string | undefined, modeDetail: string): Le
   return kind;
 }
 
+/**
+ * Kind final du leg, durée comprise : un BUS de LONG_BUS_MIN_MIN (2 h) ou plus
+ * est un AUTOCAR (bus longue distance) — catégorie à part, distincte des
+ * transports en commun urbains (kind « intercity_bus »).
+ */
+export function kindOfLeg(mode: string | undefined, modeDetail: string, durationMin: number): LegKind {
+  const kind = kindOfMotisLeg(mode, modeDetail);
+  if (kind === "urban" && isLongDistanceBus(mode, durationMin)) return "intercity_bus";
+  return kind;
+}
+
 /** Lettres de lignes RER (les Transilien utilisent H, J, L, N, P, R, U…). */
 const RER_LETTERS = new Set(["A", "B", "C", "D", "E"]);
 
@@ -235,9 +258,12 @@ export function normalizeItinerary(it: MotisItinerary): RouterItinerary {
     const mode = leg.mode ?? "WALK";
     const agency = leg.agencyName ?? "";
     const shortName = (leg.routeShortName ?? "").trim();
-    const detail = kindOfMotisMode(mode) === "connection" ? "Correspondance" : modeDetailOf(mode, agency, shortName);
+    const durationMin = Math.max(0, Math.round((leg.duration ?? 0) / 60));
+    let detail = kindOfMotisMode(mode) === "connection" ? "Correspondance" : modeDetailOf(mode, agency, shortName);
     // RER = transport en commun (urban), pas « train » ; TER reste rail.
-    const kind = kindOfMotisLeg(mode, detail);
+    // BUS de 2 h ou plus = autocar (bus longue distance), catégorie à part.
+    const kind = kindOfLeg(mode, detail, durationMin);
+    if (kind === "intercity_bus") detail = "Autocar";
     const stops = (leg.intermediateStops ?? [])
       .map((s) => s.name)
       .filter((n): n is string => typeof n === "string" && n.length > 0);
@@ -256,7 +282,7 @@ export function normalizeItinerary(it: MotisItinerary): RouterItinerary {
       to: toName,
       fromCoord: coordOf(leg.from),
       toCoord: coordOf(leg.to),
-      durationMin: Math.max(0, Math.round((leg.duration ?? 0) / 60)),
+      durationMin,
       startTime: leg.startTime ?? leg.from?.departure ?? "",
       endTime: leg.endTime ?? leg.to?.arrival ?? "",
       intermediateStops: inner,
@@ -357,6 +383,10 @@ export function itineraryToSegments(it: RouterItinerary): JourneySegment[] {
     if (leg.endTime) segment.endTime = leg.endTime;
     if (leg.estimated) segment.estimated = true;
     if (stops.length > 0) segment.intermediateStops = stops;
+    // Géométrie réelle du leg (voies ferrées pour un train, routes pour un
+    // bus/autocar) : le tracé de fin de partie suit ainsi les vraies
+    // infrastructures sans re-jeu (repli Overpass/routeur sinon).
+    if (leg.geometry && leg.geometry.length >= 2) segment.geometry = leg.geometry;
     return segment;
   });
 }

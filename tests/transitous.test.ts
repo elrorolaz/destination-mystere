@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeLineLabel } from "../src/server/routing/line-names.ts";
 import {
+  isLongDistanceBus,
   itineraryScore,
   itineraryToSegments,
   kindOfMotisLeg,
@@ -274,5 +275,63 @@ describe("client HTTP : plus de timeout par défaut de 20 s sur l'API", () => {
     const out = await router.plan(ep, { name: "B", lat: 49.26, lng: 4.03 }, "2026-11-23T07:00:00Z", 8, 60);
     expect(out).toEqual([]); // requête abandonnée → liste vide (pas d'exception)
     expect(seenSignal?.aborted).toBe(true);
+  });
+});
+
+describe("autocar : un bus de 2 h ou plus est « intercity_bus », pas un transport urbain", () => {
+  const busLeg = (durationSec: number, withGeom = false) => ({
+    mode: "BUS",
+    duration: durationSec,
+    from: { name: "Paris", lat: 48.8566, lon: 2.3522 },
+    to: { name: "Berlin", lat: 52.52, lon: 13.405 },
+    routeShortName: "FlixBus 791",
+    agencyName: "FlixBus",
+    ...(withGeom ? { legGeometry: { points: "_p~iF~ps|U_ulLnnqC_mqNvxq`@", length: 3 } } : {}),
+  });
+
+  it("BUS de LONG_BUS_MIN_MIN (120 min) ou plus → kind intercity_bus, modeDetail « Autocar »", () => {
+    const it = normalizeItinerary({ duration: 300 * 60, legs: [busLeg(300 * 60)] });
+    const leg = it.legs[0]!;
+    expect(leg.kind).toBe("intercity_bus");
+    expect(leg.modeDetail).toBe("Autocar");
+    expect(leg.lineOrCarrier).toContain("FlixBus"); // la compagnie reste lisible (indice C)
+  });
+
+  it("BUS de moins de 2 h → transport en commun urbain (« Bus », kind urban)", () => {
+    const it = normalizeItinerary({ duration: 45 * 60, legs: [busLeg(45 * 60)] });
+    expect(it.legs[0]!.kind).toBe("urban");
+    expect(it.legs[0]!.modeDetail).toBe("Bus");
+  });
+
+  it("un train de 10 h reste un « rail » (traverser l'Europe en train)", () => {
+    const it = normalizeItinerary({
+      duration: 600 * 60,
+      legs: [
+        {
+          mode: "HIGHSPEED_RAIL",
+          duration: 600 * 60,
+          from: { name: "Paris", lat: 48.8566, lon: 2.3522 },
+          to: { name: "Budapest", lat: 47.4979, lon: 19.0402 },
+          routeShortName: "TGV",
+          agencyName: "SNCF",
+        },
+      ],
+    });
+    expect(it.legs[0]!.kind).toBe("rail");
+  });
+
+  it("isLongDistanceBus : seuil à 2 h, uniquement pour le mode BUS", () => {
+    expect(isLongDistanceBus("BUS", 120)).toBe(true);
+    expect(isLongDistanceBus("BUS", 119)).toBe(false);
+    expect(isLongDistanceBus("SUBWAY", 300)).toBe(false); // un métro long reste urbain
+    expect(isLongDistanceBus("RAIL", 600)).toBe(false);
+  });
+
+  it("itineraryToSegments propage la géométrie réelle du leg (legGeometry) dans le segment", () => {
+    const it = normalizeItinerary({ duration: 300 * 60, legs: [busLeg(300 * 60, true)] });
+    const segs = itineraryToSegments(it);
+    expect(segs[0]!.kind).toBe("intercity_bus");
+    expect(segs[0]!.geometry).toBeDefined();
+    expect(segs[0]!.geometry!.length).toBeGreaterThanOrEqual(2);
   });
 });

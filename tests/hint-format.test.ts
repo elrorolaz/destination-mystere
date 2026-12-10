@@ -54,3 +54,12 @@ describe("splitHintSegments — logos des modes (indices A et B)", () => {
     ]);
   });
 });
+
+describe("splitHintSegments — logo de l'autocar", () => {
+  it("« Autocar » est reconnu avec son propre logo 🚍 (distinct des transports urbains 🚇)", () => {
+    const segs = splitHintSegments("Train  →  Autocar  →  Transports urbains");
+    expect(segs[0]).toMatchObject({ label: "Train", emoji: "🚆" });
+    expect(segs[1]).toMatchObject({ label: "Autocar", emoji: "🚍" });
+    expect(segs[2]).toMatchObject({ label: "Transports urbains", emoji: "🚇" });
+  });
+});

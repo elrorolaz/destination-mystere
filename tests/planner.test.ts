@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { haversineKm } from "../src/lib/geo/haversine.ts";
-import { LONG_BUS_MIN_KM, hasLongBusLeg, planJourney } from "../src/server/routing/planner.ts";
+import { LONG_BUS_MIN_KM, LONG_LEG_MIN_MIN, hasLongBusLeg, hasLongDistanceLeg, planJourney } from "../src/server/routing/planner.ts";
 import type { AirportPick } from "../src/server/routing/flights.ts";
 import { FakeRouter, makeItin, makeLeg } from "./helpers.ts";
 
@@ -303,6 +303,115 @@ describe("planJourney — empreinte carbone (excludeLongBus)", () => {
       excludeLongBus: true,
     });
     expect(planned.journey.segments.some((s) => s.kind === "urban" && s.lineOrCarrier === "Bus de ville")).toBe(true);
+    expect(planned.verified.ok).toBe(true);
+  });
+});
+
+describe("planJourney — empreinte minimale : aucun tronçon non ferroviaire de 2 h ou plus", () => {
+  it("hasLongDistanceLeg : un FlixBus de 5 h est longue distance, un train de 10 h non", () => {
+    const flix5h = makeItin([
+      makeLeg("urban", "Paris", "Berlin", {
+        mode: "BUS",
+        lineOrCarrier: "FlixBus",
+        fromCoord: [48.8566, 2.3522],
+        toCoord: [52.52, 13.405], // ~880 km
+        durationMin: 300, // 5 h
+      }),
+    ]);
+    expect(hasLongDistanceLeg(flix5h)).toBe(true);
+
+    // Même durée en bus mais distance à vol d'oiseau < 50 km : la DURÉE tranche (≥ 2 h).
+    const slowBus = makeItin([
+      makeLeg("urban", "A", "B", {
+        mode: "BUS",
+        lineOrCarrier: "FlixBus",
+        fromCoord: [48.85, 2.35],
+        toCoord: [48.9, 2.4], // ~7 km
+        durationMin: 300,
+      }),
+    ]);
+    expect(hasLongDistanceLeg(slowBus)).toBe(true);
+
+    // Un long trajet en TRAIN (10 h) n'est PAS longue distance : traverser l'Europe en train reste possible.
+    const longTrain = makeItin([
+      makeLeg("rail", "Paris", "Budapest", {
+        fromCoord: [48.8566, 2.3522],
+        toCoord: [47.4979, 19.0402],
+        durationMin: 600,
+      }),
+    ]);
+    expect(hasLongDistanceLeg(longTrain)).toBe(false);
+
+    // Bus de ville (< 2 h, courte distance) : autorisé.
+    const cityBus = makeItin([
+      makeLeg("urban", "Gare", "Centre", {
+        mode: "BUS",
+        fromCoord: [48.85, 2.35],
+        toCoord: [48.855, 2.355],
+        durationMin: 30,
+      }),
+    ]);
+    expect(hasLongDistanceLeg(cityBus)).toBe(false);
+    expect(LONG_LEG_MIN_MIN).toBe(120); // 2 h
+  });
+
+  it("excludeLongBus=true : un FlixBus de 5 h n'est JAMAIS retenu, même seul candidat", async () => {
+    // Routeur qui ne propose QUE le bus de 5 h (300 min) : en empreinte
+    // minimale, aucun itinéraire n'est retenu → erreur (paire réessayée).
+    const onlyFlix = new FakeRouter((from, to) => [
+      makeItin([
+        makeLeg("urban", from.name, to.name, {
+          mode: "BUS",
+          lineOrCarrier: "FlixBus",
+          durationMin: 300,
+          fromCoord: [from.lat, from.lng],
+          toCoord: [to.lat, to.lng],
+        }),
+      ]),
+    ]);
+    await expect(
+      planJourney(paris, reims, {
+        router: onlyFlix,
+        airports,
+        dateKey: "2026-11-23",
+        timeIso: "2026-11-23T07:00:00Z",
+        excludeLongBus: true,
+        allowAir: false,
+      }),
+    ).rejects.toThrow("aucun itinéraire réaliste");
+
+    // Sans la contrainte, le même bus est retenu (comportement « sans contraintes »).
+    const unconstrained = await planJourney(paris, reims, {
+      router: onlyFlix,
+      airports,
+      dateKey: "2026-11-23",
+      timeIso: "2026-11-23T07:00:00Z",
+      allowAir: false,
+    });
+    expect(unconstrained.journey.segments.some((s) => s.lineOrCarrier === "FlixBus")).toBe(true);
+  });
+
+  it("excludeLongBus=true : un long trajet 100 % train (10 h) est retenu (traverser l'Europe en train)", async () => {
+    const longTrain = new FakeRouter((from, to) => {
+      const a = [from.lat, from.lng] as [number, number];
+      const b = [to.lat, to.lng] as [number, number];
+      return [
+        makeItin([makeLeg("rail", from.name, to.name, { lineOrCarrier: "TGV", durationMin: 600, fromCoord: a, toCoord: b })]),
+        // Le routeur propose AUSSI un FlixBus plus rapide : il doit être écarté.
+        makeItin([makeLeg("urban", from.name, to.name, { mode: "BUS", lineOrCarrier: "FlixBus", durationMin: 300, fromCoord: a, toCoord: b })]),
+      ];
+    });
+    const planned = await planJourney(paris, vienna, {
+      router: longTrain,
+      airports,
+      dateKey: "2026-11-23",
+      timeIso: "2026-11-23T07:00:00Z",
+      allowAir: false,
+      excludeLongBus: true,
+    });
+    expect(planned.journey.segments.some((s) => s.kind === "rail")).toBe(true);
+    expect(planned.journey.segments.some((s) => s.lineOrCarrier === "FlixBus")).toBe(false);
+    expect(planned.journey.totalDurationMin).toBe(600);
     expect(planned.verified.ok).toBe(true);
   });
 });

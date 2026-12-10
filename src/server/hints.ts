@@ -17,12 +17,12 @@ export interface Hint {
   body: string;
 }
 
-/** Catégories de l'indice A (§1.2) : trois familles, jamais le détail. */
+/** Catégories de l'indice A (§1.2) : quatre familles, jamais le détail. */
 const CATEGORY: Record<TransportMode, string> = {
   rail: "Train",
   air: "Avion",
   urban: "Transports urbains",
-  intercity_bus: "Bus interurbain",
+  intercity_bus: "Autocar",
 };
 
 /**

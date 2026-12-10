@@ -116,7 +116,8 @@ export async function planPair(
       dateKey: env.dateKey,
       // Empreinte carbone : "unconstrained" garde le tirage avion ;
       // "no-air" / "minimal" → itinéraire 100 % terrestre. "minimal"
-      // exclut en plus les bus longue distance (bus de ville autorisés).
+      // exclut en plus tout tronçon non ferroviaire de 2 h ou plus
+      // (autocar) et les bus de plus de 50 km : train + courte distance seuls.
       allowAir: allowAir && env.carbon === "unconstrained",
       excludeLongBus: env.carbon === "minimal",
       callTimeoutMs: opts.callTimeoutMs,

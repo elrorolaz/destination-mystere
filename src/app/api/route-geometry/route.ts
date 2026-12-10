@@ -7,8 +7,13 @@
 //     match est terminé ;
 //   - ?match=adhoc : match À LA DEMANDE actif (M6) au lieu du match du jour.
 //
-// Segments rail/urban : voies ferrées réelles via railPath (Overpass,
-// séquentiel pour ménager l'API). Air : arc Bézier. Connection : ligne droite.
+// Segments de transport : d'abord la géométrie RÉELLE du leg stockée avec le
+// journey (legGeometry GTFS/MOTIS : voies ferrées pour un train, routes pour
+// un bus/autocar) ; sinon l'infrastructure OpenStreetMap du profil du segment
+// via infraPath (voies ferrées « rail », voies urbaines + routes « urban »,
+// routes « road », séquentiel pour ménager l'API) ; sinon repli sur la
+// géométrie réelle du leg rejoué auprès du routeur. Air : arc Bézier.
+// Connection : ligne droite.
 
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
@@ -21,7 +26,7 @@ import {
   getActiveAdHocSession,
   type StoredAdHocRoute,
 } from "../../../server/game-service.ts";
-import { airArc, railPath, smoothArc, type LatLon } from "../../../server/routing/rail-geometry.ts";
+import { airArc, infraPath, smoothArc, type InfraProfile, type LatLon } from "../../../server/routing/rail-geometry.ts";
 import { defaultRouter } from "../../../server/routing/router.ts";
 import type { Journey } from "../../../server/routing/types.ts";
 
@@ -101,15 +106,25 @@ async function tracesForJourney(journey: Journey, routeIndex?: number): Promise<
       followsTracks = true;
     } else if (segment.kind === "connection") {
       geometry = [from, to];
+    } else if (segment.geometry && segment.geometry.length >= 2) {
+      // 0) Géométrie RÉELLE du leg stockée avec le journey (legGeometry
+      //    GTFS/MOTIS) : le train suit les voies ferrées, le bus/l'autocar
+      //    et l'urbain suivent les routes — sans aucun appel externe.
+      geometry = segment.geometry;
+      followsTracks = true;
     } else {
-      // 1) Voies ferrées OpenStreetMap (Overpass) si joignable…
-      const result = await railPath(from, to);
+      // Profil d'infrastructure du tronçon : voies ferrées pour un train,
+      // routes pour un autocar, voies urbaines + routes pour l'urbain.
+      const profile: InfraProfile =
+        segment.kind === "intercity_bus" ? "road" : segment.kind === "rail" ? "rail" : "urban";
+      // 1) Infrastructure OpenStreetMap (Overpass) du profil si joignable…
+      const result = await infraPath(from, to, profile);
       if (result.followsTracks) {
         geometry = result.geometry;
         followsTracks = true;
       } else {
         // 2) …sinon géométrie réelle du leg rejoué auprès du routeur (MOTIS),
-        //    qui suit les mêmes voies (GTFS) sans dépendre d'Overpass.
+        //    qui suit les mêmes voies/routes (GTFS) sans dépendre d'Overpass.
         const alt = await routerLegGeometry(from, to, segment.startTime);
         if (alt) {
           geometry = alt;

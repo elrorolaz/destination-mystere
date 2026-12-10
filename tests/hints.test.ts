@@ -226,3 +226,19 @@ describe("buildHints (fixture Reims → Vienne)", () => {
     ]);
   });
 });
+
+describe("indice A : l'autocar (bus longue distance ≥ 2 h) est une catégorie à part", () => {
+  it("kind intercity_bus → « Autocar » (jamais « Transports urbains »), distinct du train", () => {
+    const withCoach: Journey = {
+      totalDurationMin: 400,
+      segments: [
+        { index: 1, kind: "rail", modeDetail: "TER", lineOrCarrier: "TER", durationMin: 40, from: "A", to: "B" },
+        { index: 2, kind: "intercity_bus", modeDetail: "Autocar", lineOrCarrier: "FlixBus 791", durationMin: 300, from: "B", to: "C" },
+        { index: 3, kind: "urban", modeDetail: "Bus", lineOrCarrier: "Bus 42", durationMin: 20, from: "C", to: "D" },
+      ],
+    };
+    expect(buildHints(withCoach, "DE")[0]!.body).toBe("Train  →  Autocar  →  Transports urbains");
+    // Indice B : la durée de l'autocar est affichée comme les autres.
+    expect(buildHints(withCoach, "DE")[1]!.body).toContain("Autocar · 300 min");
+  });
+});

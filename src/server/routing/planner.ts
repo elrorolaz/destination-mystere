@@ -31,6 +31,7 @@ import { defaultRouter, type Router, type TransitEndpoint } from "./router.ts";
 import {
   itineraryScore,
   itineraryToSegments,
+  kindOfLeg,
   parisTimeIso,
   selectItinerary,
   type RouterItinerary,
@@ -58,9 +59,14 @@ export interface PlanOptions {
   /** false = itinéraire 100 % terrestre : le candidat avion n'est pas construit. */
   allowAir?: boolean;
   /**
-   * true = « empreinte minimale » : exclut les BUS LONGUE DISTANCE des
-   * itinéraires retenus (un leg BUS de plus de LONG_BUS_MIN_KM à vol d'oiseau
-   * est un car interurbain, ex. FlixBus) ; les bus de ville restent autorisés.
+   * true = « empreinte minimale » : seuls les trains (rail, toute durée —
+   * traverser l'Europe en train reste possible) et les transports en commun
+   * de COURTE DURÉE sont retenus. Sont exclus des itinéraires :
+   *  - tout leg NON ferroviaire (bus, autocar, ferry…) de LONG_LEG_MIN_MIN
+   *    (2 h) ou plus — un FlixBus de 5 h ne peut donc plus passer ;
+   *  - tout leg BUS de plus de LONG_BUS_MIN_KM à vol d'oiseau (car interurbain),
+   *    même s'il dure moins de 2 h.
+   * Les bus/métro/tram de ville (< 2 h) restent autorisés.
    */
   excludeLongBus?: boolean;
   /** Désactive la vérification (tests). */
@@ -100,18 +106,46 @@ function connectionLeg(name: string, coord: [number, number], durationMin: numbe
 /** Un leg BUS de plus de 50 km à vol d'oiseau est un bus LONGUE DISTANCE (car). */
 export const LONG_BUS_MIN_KM = 50;
 
-/** true si l'itinéraire emprunte un bus longue distance (leg BUS > LONG_BUS_MIN_KM). */
-export function hasLongBusLeg(it: RouterItinerary): boolean {
-  return it.legs.some(
-    (l) =>
-      (l.mode ?? "").toUpperCase() === "BUS" &&
-      haversineKm(l.fromCoord[0], l.fromCoord[1], l.toCoord[0], l.toCoord[1]) > LONG_BUS_MIN_KM,
+/**
+ * Durée (min) à partir de laquelle un tronçon NON ferroviaire est « longue
+ * distance » en empreinte minimale : 2 h de trajet. Un train (rail) n'est
+ * JAMAIS concerné, quelle que soit sa durée (traverser l'Europe en train).
+ */
+export const LONG_LEG_MIN_MIN = 120;
+
+/** true si le leg est un bus longue distance à vol d'oiseau (BUS > LONG_BUS_MIN_KM). */
+export function isLongBusLeg(l: RouterLeg): boolean {
+  return (
+    (l.mode ?? "").toUpperCase() === "BUS" &&
+    haversineKm(l.fromCoord[0], l.fromCoord[1], l.toCoord[0], l.toCoord[1]) > LONG_BUS_MIN_KM
   );
 }
 
-/** Filtre les itinéraires empruntant un bus longue distance (empreinte minimale). */
-function withoutLongBus(itineraries: RouterItinerary[]): RouterItinerary[] {
-  return itineraries.filter((it) => !hasLongBusLeg(it));
+/**
+ * true si le leg est un tronçon « longue distance » interdit en empreinte
+ * minimale : tout leg non ferroviaire (hors correspondance et avion) de
+ * LONG_LEG_MIN_MIN (2 h) ou plus — autocar FlixBus de 5 h, long ferry… — ou
+ * un bus de plus de LONG_BUS_MIN_KM à vol d'oiseau.
+ */
+export function isLongDistanceLeg(l: RouterLeg): boolean {
+  if (l.kind === "connection" || l.kind === "air" || l.kind === "rail") return false;
+  if (l.durationMin >= LONG_LEG_MIN_MIN) return true;
+  return isLongBusLeg(l);
+}
+
+/** true si l'itinéraire emprunte un bus longue distance (leg BUS > LONG_BUS_MIN_KM). */
+export function hasLongBusLeg(it: RouterItinerary): boolean {
+  return it.legs.some(isLongBusLeg);
+}
+
+/** true si l'itinéraire emprunte un tronçon longue distance interdit en empreinte minimale. */
+export function hasLongDistanceLeg(it: RouterItinerary): boolean {
+  return it.legs.some(isLongDistanceLeg);
+}
+
+/** Filtre les itinéraires interdits en empreinte minimale (train + courte distance seuls). */
+function withoutLongDistance(itineraries: RouterItinerary[]): RouterItinerary[] {
+  return itineraries.filter((it) => !hasLongDistanceLeg(it));
 }
 
 /** Accès aéroport absurde (garde-fou) : > 4 h, plus de 3 tronçons de transport, ou AUCUN leg. */
@@ -172,7 +206,7 @@ async function accessToAirport(
   const results = await Promise.all(
     candidates.map(async (ep) => {
       const plans = await router.plan(origin, ep, timeIso, 5, timeoutMs);
-      const best = selectItinerary(excludeLongBus ? withoutLongBus(plans) : plans);
+      const best = selectItinerary(excludeLongBus ? withoutLongDistance(plans) : plans);
       if (best && !absurdAccess(best)) {
         const legs = [...best.legs];
         const endPt = lastPointOf(best);
@@ -205,7 +239,7 @@ async function accessFromAirport(
   const results = await Promise.all(
     candidates.map(async (ep) => {
       const plans = await router.plan(ep, dest, timeIso, 5, timeoutMs);
-      const best = selectItinerary(excludeLongBus ? withoutLongBus(plans) : plans);
+      const best = selectItinerary(excludeLongBus ? withoutLongDistance(plans) : plans);
       if (best && !absurdAccess(best)) {
         const legs = [...best.legs];
         const startPt = firstPointOf(best);
@@ -232,16 +266,19 @@ function shuttleLeg(
   toCoord: [number, number],
   km: number,
 ): RouterLeg {
+  const durationMin = Math.max(5, Math.round((km / 30) * 60) + 5);
+  // Une navette de 2 h ou plus est un autocar (bus longue distance).
+  const kind = kindOfLeg("BUS", "Bus", durationMin);
   return {
     mode: "BUS",
-    kind: "urban",
-    modeDetail: "Bus",
+    kind,
+    modeDetail: kind === "intercity_bus" ? "Autocar" : "Bus",
     lineOrCarrier: "Navette aéroport",
     from: fromName,
     to: toName,
     fromCoord,
     toCoord,
-    durationMin: Math.max(5, Math.round((km / 30) * 60) + 5),
+    durationMin,
     startTime: "",
     endTime: "",
     intermediateStops: [],
@@ -357,8 +394,9 @@ export async function planJourney(
   let direct = (await router.plan(origin, dest, timeIso, numItineraries, callTimeout())).filter(
     (it) => it.legs.length > 0,
   );
-  // Empreinte minimale : aucun bus longue distance dans les candidats retenus.
-  if (excludeLongBus) direct = withoutLongBus(direct);
+  // Empreinte minimale : aucun tronçon longue distance (autocar ≥ 2 h, bus
+  // > 50 km…) dans les candidats retenus — train et courte distance seuls.
+  if (excludeLongBus) direct = withoutLongDistance(direct);
   const directBest = selectItinerary(direct);
   let candidates = direct.length;
   // La vérification du candidat direct DÉMARRE tout de suite, en parallèle de

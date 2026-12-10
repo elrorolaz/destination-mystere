@@ -1,7 +1,8 @@
 // Tracés des itinéraires sur la carte (M3+) — fin de manche ou fin de match.
-// rail/urban : voies ferrées réelles servies par /api/route-geometry (Overpass,
-// ou repli sur la géométrie réelle du leg rejoué auprès du routeur MOTIS).
-// air : arc aérien. connection : pointillés.
+// rail : voies ferrées réelles, urban/autocar : routes et voies urbaines
+// réelles (géométrie du leg GTFS stockée, Overpass, ou repli sur la géométrie
+// réelle du leg rejoué auprès du routeur MOTIS) — servies par
+// /api/route-geometry. air : arc aérien. connection : pointillés.
 //
 // Plusieurs itinéraires peuvent être tracés en même temps (écran de résultat
 // final) : chaque itinéraire a sa PROPRE COULEUR et son NUMÉRO (1, 2, 3) posé
@@ -64,6 +65,7 @@ function groupsOf(): RouteGroup[] {
     { id: "conn", kinds: ["connection"], width: 2.2, dash: [0.4, 1.8] },
     { id: "air", kinds: ["air"], width: 3.4, dash: [1.4, 2.4] }, // avion = pointillés
     { id: "urban", kinds: ["urban"], width: 4.4, dash: null }, // terrestre = plein
+    { id: "coach", kinds: ["intercity_bus"], width: 4.8, dash: null }, // autocar = plein, sur les routes
     { id: "rail", kinds: ["rail"], width: 5.4, dash: null }, // terrestre = plein
   ];
 }
@@ -112,7 +114,7 @@ function routeLabelPoint(traces: SegmentTrace[], route: number): LngLat | null {
 }
 
 /** Groupes de tracé dessinés par itinéraire (préfixes de couches « dm-r<n>- »). */
-const KIND_IDS = ["conn", "air", "urban", "rail"];
+const KIND_IDS = ["conn", "air", "urban", "coach", "rail"];
 
 /** Supprime les couches/sources d'un itinéraire (préfixe « dm-r<n>- »). */
 function removeRouteLayers(map: MLMap, route: number): void {

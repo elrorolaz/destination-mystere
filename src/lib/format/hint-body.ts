@@ -28,7 +28,7 @@ export function formatHintBody(key: string, body: string): string {
  */
 export const HINT_MODE_EMOJIS: ReadonlyArray<readonly [label: string, emoji: string]> = [
   ["Transports urbains", "🚇"],
-  ["Bus interurbain", "🚌"],
+  ["Autocar", "🚍"],
   ["Avion", "✈️"],
   ["Train", "🚆"],
 ];

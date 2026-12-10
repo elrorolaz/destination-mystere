@@ -30,8 +30,13 @@ export class NavitiaRouter implements Router {
     const segments = await navitiaJourneys(from, to, dateKeyToNavitiaDatetime(dateKey));
     if (!segments || segments.length === 0) return [];
     const legs: RouterLeg[] = segments.map((s: JourneySegment) => ({
-      mode: s.kind === "rail" ? "REGIONAL_RAIL" : s.kind === "urban" ? "SUBWAY" : "WALK",
-      kind: s.kind === "connection" ? "connection" : kindOfMotisMode(s.kind === "rail" ? "REGIONAL_RAIL" : "SUBWAY"),
+      mode: s.kind === "rail" ? "REGIONAL_RAIL" : s.kind === "intercity_bus" ? "BUS" : s.kind === "urban" ? "SUBWAY" : "WALK",
+      kind:
+        s.kind === "connection"
+          ? "connection"
+          : s.kind === "intercity_bus"
+            ? "intercity_bus"
+            : kindOfMotisMode(s.kind === "rail" ? "REGIONAL_RAIL" : "SUBWAY"),
       modeDetail: s.modeDetail,
       lineOrCarrier: s.lineOrCarrier,
       from: s.from,

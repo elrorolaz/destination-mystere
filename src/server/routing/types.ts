@@ -34,6 +34,13 @@ export interface JourneySegment {
   /** Coordonnées [lat, lng] de l'extrémité d'arrivée — optionnelles. */
   toCoord?: [number, number];
   /**
+   * Géométrie réelle du tronçon (points [lat, lng]) quand le routeur la
+   * fournit (legGeometry MOTIS : voies ferrées pour un train, routes pour un
+   * bus/autocar, voies de métro/tram pour l'urbain) — sert UNIQUEMENT au
+   * tracé de fin de partie qui suit les vraies infrastructures.
+   */
+  geometry?: Array<[number, number]>;
+  /**
    * Horaires réels du segment (ISO 8601 Z) — optionnels, ajoutés par le
    * planner (M2). Ils servent UNIQUEMENT à la vérification : chaque leg est
    * re-joué auprès du routeur à SON horaire de départ, pas à celui du trajet.
