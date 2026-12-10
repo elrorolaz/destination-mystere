@@ -192,7 +192,7 @@ export default function OnDemandConfig() {
 
           <div className="dm-config-actions">
             <button type="button" className="dm-btn dm-btn-primary" onClick={launch}>
-              ▶ Lancer la partie
+              ▶ Lancer la partie (le jeu peut prendre longtemps à charger)
             </button>
             <Link className="dm-btn" href="/">
               ← Retour à l&apos;accueil
