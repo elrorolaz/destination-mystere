@@ -10,7 +10,8 @@ import maplibregl from "maplibre-gl";
 import type { GeoJSONSource, LayerSpecification, Map as MLMap, Marker } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { CityMapPoint, PublicCityInfo, PublicGuess, SegmentTrace } from "@/lib/game-types";
-import { addRouteOverlay, removeRouteOverlay } from "./RouteOverlay";
+import { isValidLatLng } from "@/lib/geo/points";
+import { addRouteOverlay, removeRouteOverlay, sanitizeTraces } from "./RouteOverlay";
 import { createGuessMarker } from "./GuessPin";
 import { applyMapTheme, applyGamePalette, getThemeDef, type MapThemeId } from "./map-themes";
 
@@ -183,6 +184,9 @@ function fitBoundsToTraces(map: MLMap, traces: SegmentTrace[]): void {
   const bounds = new maplibregl.LngLatBounds();
   for (const trace of traces) {
     for (const p of trace.geometry) {
+      // Garde-fou : un point invalide (NaN, hors bornes) ferait planter
+      // MapLibre (« Invalid LngLat ») — on l'ignore.
+      if (!isValidLatLng(p)) continue;
       bounds.extend([p[1], p[0]]);
       has = true;
     }
@@ -503,8 +507,11 @@ export default function GameMap(props: GameMapProps) {
       removeRouteOverlay(map);
       return;
     }
-    addRouteOverlay(map, props.traces, getThemeDef(themeRef.current).palette);
-    fitBoundsToTraces(map, props.traces);
+    // Assainissement défensif : aucun point invalide ne doit atteindre les
+    // couches MapLibre ni le cadrage (crash « Invalid LngLat » sinon).
+    const traces = sanitizeTraces(props.traces);
+    addRouteOverlay(map, traces, getThemeDef(themeRef.current).palette);
+    fitBoundsToTraces(map, traces);
   }, [props.traces, loadTick, props.mapTheme]);
 
   return (

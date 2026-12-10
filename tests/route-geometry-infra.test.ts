@@ -18,13 +18,18 @@ vi.mock("next/headers", () => ({
   }),
 }));
 
+// Manche 1 terminée ; la manche 2 (géométries cassées) est ajoutée selon le test.
+let routeSessionRows: Array<{ routeIndex: number; status: string }> = [
+  { routeIndex: 1, status: "WON" },
+];
+
 vi.mock("../src/lib/db.ts", () => ({
   db: {
     gameSession: {
       findUnique: async () => ({ id: "s1", currentRouteIndex: 1 }),
     },
     routeSession: {
-      findMany: async () => [{ routeIndex: 1, status: "WON" }],
+      findMany: async () => routeSessionRows,
     },
   },
 }));
@@ -79,9 +84,52 @@ const journey1 = {
   ],
 };
 
+// Manche 2 : géométrie stockée CASSÉE (points invalides) et géométrie stockée
+// qui ne correspond PAS au tronçon (extrémités à des milliers de km).
+const journey2 = {
+  totalDurationMin: 120,
+  segments: [
+    {
+      index: 1,
+      kind: "rail",
+      modeDetail: "TER",
+      lineOrCarrier: "TER",
+      durationMin: 60,
+      from: "Lyon",
+      to: "Grenoble",
+      fromCoord: [45.764, 4.8357],
+      toCoord: [45.1885, 5.7245],
+      geometry: [
+        [45.764, 4.8357],
+        [NaN, 4.9], // point invalide (polyline mal décodée)
+        [999, 4.95], // latitude hors bornes
+        [45.1885, 5.7245],
+      ],
+    },
+    {
+      index: 2,
+      kind: "intercity_bus",
+      modeDetail: "Autocar",
+      lineOrCarrier: "FlixBus 791",
+      durationMin: 60,
+      from: "Paris",
+      to: "Berlin",
+      fromCoord: [48.8566, 2.3522],
+      toCoord: [52.52, 13.405],
+      geometry: [
+        [10.0, 10.0], // extrémités à des milliers de km du tronçon : géométrie
+        [11.0, 11.0], // réutilisée d'un AUTRE leg → ignorée, repli profil « road »
+      ],
+    },
+  ],
+};
+
 vi.mock("../src/server/challenge-store.ts", () => ({
-  getRoute: async (_date: unknown, slot: number) =>
-    slot === 1 ? { routeIndex: slot, journey: journey1 } : null,
+  getRoute: async (_date: unknown, slot: number) => {
+    if (slot === 1) return { routeIndex: slot, journey: journey1 };
+    if (slot === 2) return { routeIndex: slot, journey: journey2 };
+    return null;
+  },
 }));
 
 // Profils demandés à Overpass, enregistrés pour assertion.
@@ -137,5 +185,42 @@ describe("GET /api/route-geometry — infrastructures réelles selon le mode", (
     //    …mais le BON profil d'infrastructure a été demandé pour chacun.
     expect(seenProfiles).toContain("road"); // autocar = routes
     expect(seenProfiles).toContain("urban"); // bus de ville = voies urbaines + routes
+  });
+
+  it("géométrie stockée cassée : points invalides filtrés, aucun NaN/hors bornes envoyé au client", async () => {
+    routeSessionRows = [
+      { routeIndex: 1, status: "WON" },
+      { routeIndex: 2, status: "WON" },
+    ];
+    seenProfiles.length = 0;
+    const res = await GET(reqOf("route=2"));
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      traces: Array<{ index: number; kind: string; followsTracks: boolean; geometry: [number, number][] }>;
+    };
+    expect(json.traces).toHaveLength(2);
+    for (const t of json.traces) {
+      for (const p of t.geometry) {
+        expect(Number.isFinite(p[0])).toBe(true);
+        expect(Math.abs(p[0])).toBeLessThanOrEqual(90);
+        expect(Number.isFinite(p[1])).toBe(true);
+        expect(Math.abs(p[1])).toBeLessThanOrEqual(180);
+      }
+    }
+    // Le segment rail garde sa géométrie stockée, assainie (points invalides retirés).
+    const rail = json.traces.find((t) => t.index === 1)!;
+    expect(rail.followsTracks).toBe(true);
+    expect(rail.geometry).toEqual([
+      [45.764, 4.8357],
+      [45.1885, 5.7245],
+    ]);
+    // L'autocar a une géométrie stockée qui ne correspond PAS au tronçon
+    // (extrémités à ~1000 km) : elle est ignorée → repli profil « road ».
+    const coach = json.traces.find((t) => t.kind === "intercity_bus")!;
+    expect(seenProfiles).toContain("road");
+    expect(coach.geometry).not.toEqual([
+      [10.0, 10.0],
+      [11.0, 11.0],
+    ]);
   });
 });

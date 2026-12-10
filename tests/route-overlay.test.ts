@@ -11,6 +11,7 @@ import {
   addRouteOverlay,
   removeRouteOverlay,
   routeColor,
+  sanitizeTraces,
 } from "../src/components/map/RouteOverlay.ts";
 import type { GamePalette } from "../src/components/map/map-themes.ts";
 
@@ -147,5 +148,30 @@ describe("RouteOverlay — couleurs par itinéraire et plein/pointillés", () =>
     expect(layers.get("dm-r1-rail")).toBeDefined();
     expect(layers.get("dm-r2-air")).toBeDefined();
     expect(layers.get("dm-r3-rail")).toBeDefined();
+  });
+});
+
+describe("sanitizeTraces — garde-fou anti « Invalid LngLat »", () => {
+  it("écarte les points invalides et les tracés réduits à moins de 2 points", () => {
+    const traces: SegmentTrace[] = [
+      { index: 1, kind: "rail", followsTracks: true, geometry: [
+        [48.85, 2.35],
+        [NaN, 2.4],
+        [91, 2.5], // latitude hors bornes
+        [49.0, 2.6],
+      ] },
+      { index: 2, kind: "urban", followsTracks: true, geometry: [[NaN, NaN], [120, 300]] }, // aucun point valide
+      { index: 3, kind: "air", followsTracks: true, geometry: [[48.85, 2.35], [41.0, 28.0]] },
+    ];
+    const clean = sanitizeTraces(traces);
+    expect(clean).toHaveLength(2); // le tracé 2 est supprimé
+    expect(clean[0]!.geometry).toEqual([
+      [48.85, 2.35],
+      [49.0, 2.6],
+    ]);
+    expect(clean[1]!.geometry).toEqual([
+      [48.85, 2.35],
+      [41.0, 28.0],
+    ]);
   });
 });

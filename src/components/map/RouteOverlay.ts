@@ -15,9 +15,25 @@
 
 import type { GeoJSONSource, LayerSpecification, Map as MLMap } from "maplibre-gl";
 import { ROUTE_COUNT, type SegmentTrace } from "@/lib/game-types";
+import { sanitizeLatLngs } from "@/lib/geo/points";
 import type { GamePalette } from "./map-themes";
 
 type LngLat = [number, number]; // MapLibre : [lng, lat]
+
+/**
+ * Assainit les tracés reçus : ne garde que les points [lat, lng] valides et
+ * écarte les tracés dont il reste moins de 2 points (géométrie inutilisable).
+ * Garde-fou anti-crash MapLibre (« Invalid LngLat ») côté rendu.
+ */
+export function sanitizeTraces(traces: SegmentTrace[]): SegmentTrace[] {
+  const out: SegmentTrace[] = [];
+  for (const t of traces) {
+    const geometry = sanitizeLatLngs(t.geometry);
+    if (geometry.length < 2) continue;
+    out.push({ ...t, geometry });
+  }
+  return out;
+}
 
 /** Les géométries serveur sont en [lat, lng] : on inverse pour la carte. */
 function toLine(geometry: Array<[number, number]>): LngLat[] {

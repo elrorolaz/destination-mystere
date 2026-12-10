@@ -19,6 +19,7 @@ import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "../../../lib/db.ts";
 import { haversineKm } from "../../../lib/geo/haversine.ts";
+import { sanitizeLatLngs } from "../../../lib/geo/points.ts";
 import { challengeDateFromKey, parisDateKey } from "../../../lib/paris-date.ts";
 import { ROUTE_COUNT, type SegmentTrace } from "../../../lib/game-types.ts";
 import { getRoute } from "../../../server/challenge-store.ts";
@@ -92,6 +93,26 @@ async function routerLegGeometry(
 const traceCache = new Map<string, { at: number; traces: SegmentTrace[] }>();
 const TRACE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 
+/**
+ * Géométrie stockée d'un segment utilisable telle quelle : points valides ET
+ * extrémités proches des coordonnées du segment (sinon la géométrie stockée
+ * ne correspond pas au tronçon — ex. leg d'un autre itinéraire — et on
+ * retombe sur Overpass/routeur).
+ */
+const STORED_GEOM_MAX_ENDPOINT_KM = 100;
+
+function usableStoredGeometry(segment: Journey["segments"][number], from: LatLon, to: LatLon): LatLon[] | null {
+  if (!segment.geometry || segment.geometry.length < 2) return null;
+  const clean = sanitizeLatLngs(segment.geometry);
+  if (clean.length < 2) return null;
+  const first = clean[0]!;
+  const last = clean[clean.length - 1]!;
+  const dStart = haversineKm(from[0], from[1], first[0], first[1]);
+  const dEnd = haversineKm(to[0], to[1], last[0], last[1]);
+  if (dStart > STORED_GEOM_MAX_ENDPOINT_KM && dEnd > STORED_GEOM_MAX_ENDPOINT_KM) return null;
+  return clean;
+}
+
 /** Tracés d'un journey (boucle séquentielle volontaire : un Overpass à la fois). */
 async function tracesForJourney(journey: Journey, routeIndex?: number): Promise<SegmentTrace[]> {
   const traces: SegmentTrace[] = [];
@@ -101,16 +122,19 @@ async function tracesForJourney(journey: Journey, routeIndex?: number): Promise<
     if (!from || !to) continue;
     let geometry: LatLon[];
     let followsTracks = false;
+    // 0) Géométrie RÉELLE du leg stockée avec le journey (legGeometry
+    //    GTFS/MOTIS) : le train suit les voies ferrées, le bus/l'autocar
+    //    et l'urbain suivent les routes — sans aucun appel externe.
+    const stored = segment.kind !== "air" && segment.kind !== "connection"
+      ? usableStoredGeometry(segment, from, to)
+      : null;
     if (segment.kind === "air") {
       geometry = airArc(from, to);
       followsTracks = true;
     } else if (segment.kind === "connection") {
       geometry = [from, to];
-    } else if (segment.geometry && segment.geometry.length >= 2) {
-      // 0) Géométrie RÉELLE du leg stockée avec le journey (legGeometry
-      //    GTFS/MOTIS) : le train suit les voies ferrées, le bus/l'autocar
-      //    et l'urbain suivent les routes — sans aucun appel externe.
-      geometry = segment.geometry;
+    } else if (stored) {
+      geometry = stored;
       followsTracks = true;
     } else {
       // Profil d'infrastructure du tronçon : voies ferrées pour un train,
@@ -137,12 +161,16 @@ async function tracesForJourney(journey: Journey, routeIndex?: number): Promise<
         }
       }
     }
+    // Assainissement final : aucun point invalide ne part au client (un NaN
+    // ou une latitude hors bornes ferait planter MapLibre au cadrage).
+    const clean = sanitizeLatLngs(geometry);
+    if (clean.length < 2) continue; // géométrie inutilisable : segment non tracé
     traces.push({
       index: segment.index,
       kind: segment.kind,
       routeIndex,
       followsTracks,
-      geometry,
+      geometry: clean,
     });
   }
   return traces;

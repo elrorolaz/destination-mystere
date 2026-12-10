@@ -14,6 +14,7 @@
 // TGV + Transilien N (1 correspondance) l'emporte sur métro + ligne J (2).
 
 import { haversineKm } from "../../lib/geo/haversine.ts";
+import { sanitizeLatLngs } from "../../lib/geo/points.ts";
 import { normalizeLineLabel } from "./line-names.ts";
 import { decodePolyline } from "./polyline.ts";
 import type { JourneySegment } from "./types.ts";
@@ -272,7 +273,10 @@ export function normalizeItinerary(it: MotisItinerary): RouterItinerary {
     // Les extrémités ne comptent pas comme arrêts intermédiaires.
     const inner = stops.filter((n) => n !== fromName && n !== toName);
     // Géométrie réelle du leg (polyline MOTIS) pour le tracé de fin de partie.
-    const geom = leg.legGeometry?.points ? decodePolyline(leg.legGeometry.points) : undefined;
+    // Assainie : une polyline malformée ne doit pas produire de coordonnées
+    // hors bornes (crash MapLibre « Invalid LngLat » côté client).
+    const decoded = leg.legGeometry?.points ? decodePolyline(leg.legGeometry.points) : undefined;
+    const geom = decoded ? sanitizeLatLngs(decoded) : undefined;
     legs.push({
       mode,
       kind,
@@ -286,7 +290,7 @@ export function normalizeItinerary(it: MotisItinerary): RouterItinerary {
       startTime: leg.startTime ?? leg.from?.departure ?? "",
       endTime: leg.endTime ?? leg.to?.arrival ?? "",
       intermediateStops: inner,
-      geometry: geom && geom.length >= 2 ? geom : undefined,
+      geometry: geom && geom.length >= 2 ? geom : undefined, // sanitizeLatLngs garantit ≥ 2 points valides
     });
   }
   return {
