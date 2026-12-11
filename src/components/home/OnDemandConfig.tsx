@@ -14,6 +14,7 @@ import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { LOGO_SRC } from "@/lib/logo";
 import {
   CARBON_OPTIONS,
   carbonForScope,
@@ -57,11 +58,12 @@ export default function OnDemandConfig() {
       <header className="dm-topbar">
         <Link className="dm-logo" href="/">
           <Image
-            src="/logo.jpeg"
+            src={LOGO_SRC}
             alt=""
             width={40}
             height={24}
             className="dm-logo-img"
+            unoptimized
             priority
           />
           <span className="dm-logo-text">

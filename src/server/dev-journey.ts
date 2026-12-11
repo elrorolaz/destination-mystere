@@ -17,6 +17,7 @@ import {
 } from "./dev-journey-pure.ts";
 import { planJourney } from "./routing/planner.ts";
 import { defaultRouter } from "./routing/router.ts";
+import { isOriginCity } from "./scope-filters.ts";
 import { resolveEndpoint } from "./routing/transitous.ts";
 import { isMajorAirport } from "./routing/flights.ts";
 
@@ -151,11 +152,10 @@ export async function pickRandomChallenge(
   const isRef = (c: (typeof cities)[number]): boolean => cache.clusters.isRef(c.id);
   // Difficulté échelonnée comme en production : le seuil de population ne
   // filtre QUE la destination (minPopulationForSlot(slot) ; 0 = tout le
-  // corpus) — le départ peut être n'importe quelle ville française avec gare.
+  // corpus) — le départ est une ville française avec gare du corpus des
+  // « villes possibles » (≥ MIN_ORIGIN_POPULATION, comme en production).
   const minPop = opts.minPopulation ?? 0;
-  const origins = cities.filter(
-    (c) => c.country === "FR" && c.hasTrainStation && isRef(c),
-  );
+  const origins = cities.filter((c) => isOriginCity(c) && isRef(c));
   if (origins.length === 0) return null;
   const airports = await getMajorAirports();
   // 40 % d'itinéraires sans avion (comme en production, NO_AIR_PROBABILITY).

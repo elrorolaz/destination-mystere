@@ -172,6 +172,17 @@ export interface HomeRouteSummary {
   score: number;
   /** Carrés 🟥/🟩 des essais de la manche (texte de partage, anti-spoiler). */
   squares: string;
+  /**
+   * Performance de la manche pour l'affichage : nombre d'essais si la
+   * destination a été trouvée (WON), sinon null.
+   */
+  attemptCount: number;
+  /**
+   * Distance du dernier essai à la destination (km), servie UNIQUEMENT
+   * quand la manche est terminée sans être trouvée (LOST) — l'info a déjà
+   * été révélée au joueur pendant la partie. Null sinon (anti-spoiler §7).
+   */
+  lastDistanceKm: number | null;
 }
 
 /**

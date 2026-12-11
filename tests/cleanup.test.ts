@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { JourneySegment } from "../src/server/routing/types.ts";
-import { EDGE_CONNECTION_MAX_MIN, mergeEdgeConnections } from "../src/server/routing/cleanup.ts";
+import { EDGE_CONNECTION_MAX_MIN, mergeEdgeConnections, removeLoops } from "../src/server/routing/cleanup.ts";
 
 function seg(partial: Partial<JourneySegment> & Pick<JourneySegment, "kind" | "from" | "to" | "durationMin">): JourneySegment {
   return {
@@ -102,5 +102,57 @@ describe("mergeEdgeConnections", () => {
     const before = input.reduce((a, s) => a + s.durationMin, 0);
     const out = mergeEdgeConnections(input);
     expect(out.reduce((a, s) => a + s.durationMin, 0)).toBe(before);
+  });
+});
+
+describe("removeLoops (check final anti aller-retour)", () => {
+  it("supprime tout entre deux occurrences d'une étape : A → B → C → B → D devient A → B → D", () => {
+    const out = removeLoops([
+      seg({ kind: "rail", from: "A", to: "B", durationMin: 60 }),
+      seg({ kind: "rail", from: "B", to: "C", durationMin: 55 }),
+      seg({ kind: "rail", from: "C", to: "B", durationMin: 55 }),
+      seg({ kind: "rail", from: "B", to: "D", durationMin: 40 }),
+    ]);
+    expect(out.map((s) => s.from + ">" + s.to)).toEqual(["A>B", "B>D"]);
+    expect(out.reduce((a, s) => a + s.durationMin, 0)).toBe(100); // les ~2 h du détour supprimées
+    expect(out.map((s) => s.index)).toEqual([1, 2]); // réindexé
+  });
+
+  it("ne touche pas à un itinéraire sans boucle (chaînage normal conservé)", () => {
+    const input = [
+      seg({ kind: "rail", from: "A", to: "B", durationMin: 60 }),
+      seg({ kind: "urban", from: "B", to: "C", durationMin: 20 }),
+      seg({ kind: "rail", from: "C", to: "D", durationMin: 90 }),
+    ];
+    const out = removeLoops(input);
+    expect(out.map((s) => s.from + ">" + s.to)).toEqual(["A>B", "B>C", "C>D"]);
+  });
+
+  it("les correspondances (from === to) ne déclenchent pas de boucle", () => {
+    const out = removeLoops([
+      seg({ kind: "rail", from: "A", to: "B", durationMin: 60 }),
+      seg({ kind: "connection", from: "B", to: "B", durationMin: 60, modeDetail: "Enregistrement" }),
+      seg({ kind: "air", from: "B", to: "C", durationMin: 100 }),
+      seg({ kind: "connection", from: "C", to: "C", durationMin: 15, modeDetail: "Correspondance" }),
+      seg({ kind: "urban", from: "C", to: "D", durationMin: 10 }),
+    ]);
+    expect(out).toHaveLength(5);
+  });
+
+  it("boucle en chaîne : A → B → C → B → C → D supprime B → C → B → C", () => {
+    const out = removeLoops([
+      seg({ kind: "rail", from: "A", to: "B", durationMin: 30 }),
+      seg({ kind: "rail", from: "B", to: "C", durationMin: 30 }),
+      seg({ kind: "rail", from: "C", to: "B", durationMin: 30 }),
+      seg({ kind: "rail", from: "B", to: "C", durationMin: 30 }),
+      seg({ kind: "rail", from: "C", to: "D", durationMin: 30 }),
+    ]);
+    expect(out.map((s) => s.from + ">" + s.to)).toEqual(["A>B", "B>C", "C>D"]);
+  });
+
+  it("un itinéraire vide ou à un segment est inchangé", () => {
+    expect(removeLoops([])).toEqual([]);
+    const one = [seg({ kind: "rail", from: "A", to: "B", durationMin: 30 })];
+    expect(removeLoops(one)).toHaveLength(1);
   });
 });

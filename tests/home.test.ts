@@ -78,4 +78,37 @@ describe("buildHomeSummary", () => {
     expect(json).not.toContain("destination");
     expect(s.routes[0]?.squares).toBe("🟥🟥🟥🟥🟥🟥");
   });
+
+  it("performance par itinéraire : WON → nombre d'essais ; LOST → distance du dernier essai ; manche en cours → jamais de distance", () => {
+    const routes: HomeRouteInput[] = [
+      {
+        routeIndex: 1,
+        status: "WON",
+        attemptCount: 3,
+        score: 700,
+        guesses: [{ correct: false }, { correct: false }, { correct: true }],
+        lastDistanceKm: 999, // non servie : trouvée
+      },
+      {
+        routeIndex: 2,
+        status: "LOST",
+        attemptCount: 6,
+        score: 42,
+        guesses: Array(6).fill({ correct: false }),
+        lastDistanceKm: 123,
+      },
+      {
+        routeIndex: 3,
+        status: "ACTIVE",
+        attemptCount: 2,
+        score: 0,
+        guesses: [{ correct: false }, { correct: false }],
+        lastDistanceKm: 555, // manche en cours : JAMAIS servie (anti-spoiler)
+      },
+    ];
+    const s = buildHomeSummary("2026-06-01", { status: "ACTIVE", totalScore: 742 }, routes);
+    expect(s.routes[0]).toMatchObject({ status: "WON", attemptCount: 3, lastDistanceKm: null });
+    expect(s.routes[1]).toMatchObject({ status: "LOST", attemptCount: 6, lastDistanceKm: 123 });
+    expect(s.routes[2]).toMatchObject({ status: "ACTIVE", attemptCount: 2, lastDistanceKm: null });
+  });
 });

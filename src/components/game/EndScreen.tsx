@@ -13,7 +13,7 @@ import { formatDestTier } from "@/lib/format/difficulty";
 
 const KIND_EMOJI: Record<string, string> = {
   rail: "🚆",
-  urban: "🚇",
+  urban: "🚌",
   air: "✈️",
   connection: "🚶",
   intercity_bus: "🚍",

@@ -64,10 +64,10 @@ describe("SCOPE_FILTERS (périmètres paramétrés)", () => {
     expect(f.airAllowed).toBe(false);
   });
 
-  it("europe : avion possible, décision déterministe (plus de tirage au sort 60/40 à la demande)", () => {
-    // Le tirage 40 % sans avion (NO_AIR_PROBABILITY) reste réservé au jeu
-    // quotidien (daily-challenge.ts) — ici, l'avion est toujours autorisé et
-    // sera retenu dès qu'il est plus rapide que le terrestre.
+  it("europe : avion possible (retenu dès qu'il est plus rapide que le terrestre)", () => {
+    // À la demande, l'avion est autorisé selon l'empreinte carbone choisie ;
+    // le tirage « sans contraintes » / « empreinte minimale » du QUOTIDIEN est
+    // fait en amont, dans la config (dailyCarbonForSlot, daily-challenge.ts).
     expect(SCOPE_FILTERS.europe.airAllowed).toBe(true);
   });
 
@@ -109,18 +109,35 @@ describe("selectAdHocPair (sélection paramétrée par le filtre)", () => {
     }
   });
 
-  it("le seuil de population ne filtre QUE la destination (le départ peut être petit)", () => {
+  it("le seuil de difficulté ne filtre QUE la destination ; le départ a son propre seuil fixe (≥ 50 000 hab.)", () => {
     // Avec easy (≥ 50 000), seules les villes 5 (DE, 3M) et 6 (ES, 80k) sont
-    // des destinations possibles ; le départ peut être la ville 2 (60k, gare).
-    const pair = selectAdHocPair(
-      cities,
-      "seed-pop",
-      SCOPE_FILTERS.europe,
-      minPopulationForDifficulty("easy"),
-    );
-    expect(pair).not.toBeNull();
-    expect(["5", "6"]).toContain(pair!.dest.id);
-    expect(["1", "2"]).toContain(pair!.origin.id);
+    // des destinations possibles ; le départ est une ville FR avec gare ET
+    // ≥ 50 000 hab. (villes 1 ou 2) — jamais une petite ville.
+    for (let i = 0; i < 10; i++) {
+      const pair = selectAdHocPair(
+        cities,
+        "seed-pop-" + i,
+        SCOPE_FILTERS.europe,
+        minPopulationForDifficulty("easy"),
+      );
+      if (!pair) continue;
+      expect(["5", "6"]).toContain(pair.dest.id);
+      expect(["1", "2"]).toContain(pair.origin.id);
+      expect(pair.origin.population).toBeGreaterThanOrEqual(50000);
+    }
+  });
+
+  it("une ville FR avec gare mais < 50 000 hab. n'est JAMAIS origine (corpus des villes possibles)", () => {
+    const small = city("8", "FR", 30000, true); // gare, mais trop petite
+    const corpus = [...cities, small];
+    for (let i = 0; i < 10; i++) {
+      const pair = selectAdHocPair(corpus, "seed-small-" + i, SCOPE_FILTERS.europe, 0);
+      if (!pair) continue;
+      expect(pair.origin.id).not.toBe("8");
+      expect(pair.origin.population).toBeGreaterThanOrEqual(50000);
+    }
+    expect(SCOPE_FILTERS.europe.origin(small)).toBe(false);
+    expect(SCOPE_FILTERS.france.origin(small)).toBe(false);
   });
 
   it("exclude : une paire déjà prise n'est jamais re-tirée", () => {

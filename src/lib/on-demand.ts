@@ -50,6 +50,20 @@ export function minPopulationForDifficulty(difficulty: OnDemandDifficulty): numb
   return 0;
 }
 
+/**
+ * Difficultés échelonnées des itinéraires du jeu QUOTIDIEN (slot 1..3) :
+ * la difficulté croissante du quotidien n'est rien d'autre que le paramètre
+ * `difficulty` d'une partie à la demande, appliqué à chaque manche — une
+ * seule table de correspondance (celle-ci), pas deux.
+ */
+export const SLOT_DIFFICULTIES: readonly OnDemandDifficulty[] = ["easy", "normal", "hard"];
+
+/** Niveau de difficulté de l'itinéraire `slot` (1..3, borné) du quotidien. */
+export function difficultyForSlot(slot: number): OnDemandDifficulty {
+  const i = Math.min(Math.max(Math.trunc(slot) - 1, 0), SLOT_DIFFICULTIES.length - 1);
+  return SLOT_DIFFICULTIES[i] ?? "normal";
+}
+
 /** Vrai si les search params demandent le tutoriel (/jouer?tutoriel=1). */
 export function isTutorialParam(
   search: Record<string, string | string[] | undefined>,

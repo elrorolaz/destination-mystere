@@ -22,12 +22,14 @@ export function formatHintBody(key: string, body: string): string {
 /* ---------- Logos des modes de transport (indices A et B) ---------- */
 
 /**
- * Libellé de mode (tel qu'envoyé par le serveur dans les indices A/B) → logo.
- * Ordre décroissant de longueur pour matcher « Transports urbains » avant
+ * Libellé de mode (tel qu'envoyé par le serveur dans les indices A/B) → emoji.
+ * Quatre types : avion ✈️, train 🚆, transports en commun 🚌, autocar 🚍 (bus
+ * longue distance ≥ 2 h — emoji distinct des transports en commun).
+ * Ordre décroissant de longueur pour matcher « Transports en commun » avant
  * toute sous-chaîne malencontreuse.
  */
 export const HINT_MODE_EMOJIS: ReadonlyArray<readonly [label: string, emoji: string]> = [
-  ["Transports urbains", "🚇"],
+  ["Transports en commun", "🚌"],
   ["Autocar", "🚍"],
   ["Avion", "✈️"],
   ["Train", "🚆"],

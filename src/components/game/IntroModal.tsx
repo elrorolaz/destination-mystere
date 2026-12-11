@@ -7,6 +7,7 @@
 
 import Image from "next/image";
 import type { PublicChallengeState } from "@/lib/game-types";
+import { LOGO_SRC } from "@/lib/logo";
 import { formatDuration } from "@/lib/format/duration";
 import { formatDestTier } from "@/lib/format/difficulty";
 
@@ -32,11 +33,12 @@ export default function IntroModal({
         onClick={(e) => e.stopPropagation()}
       >
         <Image
-          src="/logo.jpeg"
+          src={LOGO_SRC}
           alt="Logo Itinaris"
           width={360}
           height={216}
           className="dm-intro-logo"
+          unoptimized
           priority
         />
         <p className="dm-intro-eyebrow">🧭 Défi du {state.date}</p>

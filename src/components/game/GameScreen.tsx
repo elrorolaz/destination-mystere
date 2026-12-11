@@ -24,6 +24,7 @@ import type { PublicChallengeState, SegmentTrace } from "@/lib/game-types";
 import { formatDuration } from "@/lib/format/duration";
 import { formatDestTier } from "@/lib/format/difficulty";
 import type { OnDemandConfig } from "@/lib/on-demand";
+import { LOGO_SRC } from "@/lib/logo";
 import type { GenerationProgress } from "@/lib/generation-progress";
 import GameMap from "@/components/map/GameMap";
 import {
@@ -382,7 +383,7 @@ export default function GameScreen({
             <div className="dm-map-msg">{error}</div>
           ) : (
             <LoadingOverlay
-              title={adhoc ? "Génération de votre partie…" : "Chargement du défi du jour…"}
+              title={adhoc ? "Génération de ta partie…" : "Chargement du défi du jour…"}
               progress={adhoc ? genProgress : null}
             />
           )}
@@ -404,11 +405,12 @@ export default function GameScreen({
       <header className="dm-topbar">
         <Link className="dm-logo" href="/">
           <Image
-            src="/logo.jpeg"
+            src={LOGO_SRC}
             alt=""
             width={40}
             height={24}
             className="dm-logo-img"
+            unoptimized
             priority
           />
           <span className="dm-logo-text">

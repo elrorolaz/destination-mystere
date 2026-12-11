@@ -58,9 +58,9 @@ async function main() {
       const challenge = await generateDailyChallenge(dateKey, { slot, exclude });
       await upsertDailyRoute(challenge, date);
       console.log(
-        "✅ Itinéraire " + slot + " " + dateKey + " généré [" + challenge.source + ", zone " +
-          challenge.zone + "] : " + challenge.segments.length + " segments, " +
-          challenge.totalDurationMin + " min.",
+        "✅ Itinéraire " + slot + " " + dateKey + " généré [empreinte " +
+          challenge.carbon + (challenge.allowAir ? ", avion possible" : "") + "] : " +
+          challenge.segments.length + " segments, " + challenge.totalDurationMin + " min.",
       );
       for (const s of challenge.segments) {
         console.log(

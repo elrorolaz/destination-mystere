@@ -62,3 +62,43 @@ export function mergeEdgeConnections(segments: JourneySegment[]): JourneySegment
 
   return out.map((s, i) => ({ ...s, index: i + 1 }));
 }
+
+/**
+ * Supprime les BOUCLES d'un itinéraire (check final anti aller-retour) : si
+ * une étape intermédiaire (nom de lieu) apparaît plus d'une fois dans le
+ * détail, tout ce qui se trouve ENTRE les deux occurrences est supprimé —
+ * ex. A → B → C → B → D devient A → B → D (l'aller-retour superflu B → C → B
+ * disparaît, avec les ~2 h qu'il ajoutait).
+ *
+ * Les segments « connection » (from === to : marche, enregistrement…) ne
+ * déclenchent jamais de boucle et ne sont pas pris en compte comme étapes.
+ * Réindexe les segments (index = position + 1) ; la durée totale est à
+ * recalculer par l'appelant.
+ */
+export function removeLoops(segments: JourneySegment[]): JourneySegment[] {
+  const out: JourneySegment[] = [];
+  // Nom d'étape → index dans `out` du segment dont le « to » est cette étape
+  // (première occurrence ; -1 pour le point de départ, avant tout segment).
+  const stopIndex = new Map<string, number>();
+  for (const seg of segments) {
+    if (seg.kind === "connection") {
+      out.push({ ...seg, index: out.length + 1 });
+      continue;
+    }
+    if (out.length === 0 && stopIndex.size === 0) stopIndex.set(seg.from, -1);
+    const seenAt = stopIndex.get(seg.to);
+    if (seenAt !== undefined) {
+      // Boucle : on est déjà ARRIVÉ en seg.to → on supprime tout ce qui se
+      // trouve entre les deux occurrences (segments intermédiaires + le leg
+      // de retour courant), puis on reprend après la première occurrence.
+      out.length = seenAt + 1;
+      for (const [name, idx] of stopIndex) {
+        if (idx > seenAt) stopIndex.delete(name);
+      }
+      continue; // le segment courant (retour en seg.to) est supprimé
+    }
+    out.push({ ...seg, index: out.length + 1 });
+    stopIndex.set(seg.to, out.length - 1);
+  }
+  return out;
+}

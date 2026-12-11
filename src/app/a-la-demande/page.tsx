@@ -8,7 +8,7 @@ import OnDemandConfig from "@/components/home/OnDemandConfig";
 export const metadata: Metadata = {
   title: "Partie à la demande",
   description:
-    "Configurez votre partie : périmètre (Europe ou France & train), difficulté et nombre de tours.",
+    "Configure ta partie : périmètre (Europe ou France & train), difficulté et nombre de tours.",
 };
 
 export default function ALaDemandePage() {

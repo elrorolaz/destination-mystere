@@ -2,7 +2,7 @@
 
 // Corps d'un indice avec logos des modes de transport (UX) : pour les indices
 // A et B, chaque segment « Mode → Mode » est rendu avec le logo du mode
-// (🚆 train, ✈️ avion, 🚇 transports urbains, 🚍 autocar).
+// (🚆 train, ✈️ avion, 🚌 transports en commun, 🚍 autocar).
 // L'indice B garde ses durées, formatées en heures/minutes.
 // Purement d'affichage : le texte vient du serveur, non modifié.
 

@@ -38,7 +38,7 @@ import {
   type RouterLeg,
 } from "./transitous.ts";
 import { routeVerifyEnabled, verifyJourney, type VerificationReport } from "./verify.ts";
-import { mergeEdgeConnections } from "./cleanup.ts";
+import { mergeEdgeConnections, removeLoops } from "./cleanup.ts";
 import type { Journey } from "./types.ts";
 
 export interface PlanOptions {
@@ -473,6 +473,11 @@ export async function planJourney(
   // début/fin (START → gare, gare → END) sont fondus dans le premier/dernier
   // tronçon de transport — le trajet affiché reste portes-à-portes.
   journey.segments = mergeEdgeConnections(journey.segments);
+  // Check final anti aller-retour : si une étape intermédiaire apparaît deux
+  // fois, tout ce qui est entre les occurrences est supprimé (un détour en
+  // boucle ne doit jamais gonfler la durée du trajet servi au jeu).
+  journey.segments = removeLoops(journey.segments);
+  journey.totalDurationMin = journey.segments.reduce((a, s) => a + s.durationMin, 0);
 
   return { journey, source: router.name, candidates, verified };
 }

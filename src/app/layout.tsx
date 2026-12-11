@@ -7,7 +7,7 @@ export const metadata: Metadata = {
     template: "%s | Itinaris",
   },
   description:
-    "Chaque jour, un itinéraire en transports en commun relie une ville française à une mystérieuse ville européenne. Saurez-vous la localiser en 6 essais ?",
+    "Chaque jour, un itinéraire en transports en commun relie une ville française à une mystérieuse ville européenne. Sauras-tu la localiser en 6 essais ?",
 };
 
 export default function RootLayout({

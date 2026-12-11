@@ -7,29 +7,47 @@
 import { haversineKm } from "../lib/geo/haversine.ts";
 import type { CityRecord } from "../lib/geo/types.ts";
 import type { CarbonOption, OnDemandScope } from "../lib/on-demand.ts";
-import {
-  MAX_KM_EU,
-  MAX_KM_EU_TRAIN,
-  MAX_KM_FR,
-  MIN_KM_EU_AIR,
-  MIN_KM_EU_TRAIN,
-  MIN_KM_FR,
-} from "./daily-challenge.ts";
 import { pick, prngFromDateKey } from "./prng.ts";
+
+/** Bornes de distance des tirages (km orthodromiques), par périmètre. */
+export const MIN_KM_FR = 100;
+export const MAX_KM_FR = 900;
+/** Europe 100 % train (sans avion) : trajets atteignables en rail. */
+export const MIN_KM_EU_TRAIN = 250;
+export const MAX_KM_EU_TRAIN = 1000;
+/** Europe avec avion : assez loin pour justifier un vol. */
+export const MIN_KM_EU_AIR = 600;
+export const MAX_KM_EU = 1800;
+
+/**
+ * Population minimale du DÉPART (incluse) : la ville de départ doit appartenir
+ * au corpus des « villes possibles » (mêmes grandes villes que les
+ * destinations faciles, ≥ 50 000 hab.), par cohérence — quel que soit le
+ * périmètre et quel que soit le mode de jeu (quotidien compris : même filtre,
+ * même programme). Le seuil de difficulté, lui, ne filtre QUE la destination.
+ */
+export const MIN_ORIGIN_POPULATION = 50000;
+
+/** Prédicat commun de ville de DÉPART : France + gare + population minimale. */
+export function isOriginCity(c: CityRecord): boolean {
+  return c.country === "FR" && c.hasTrainStation && c.population >= MIN_ORIGIN_POPULATION;
+}
 
 /** Décrit un périmètre de partie à la demande. */
 export interface ScopeFilter {
   /** Libellé affiché. */
   label: string;
-  /** Prédicat sur la ville de DÉPART (ex. France + gare). */
+  /** Prédicat sur la ville de DÉPART (ex. France + gare + ≥ 50 000 hab.). */
   origin: (c: CityRecord) => boolean;
   /** Prédicat sur la ville de DESTINATION (hors seuil de population, appliqué à part). */
   destination: (c: CityRecord) => boolean;
   /**
    * Avion POSSIBLE dans ce périmètre (décision déterministe, hors empreinte
    * carbone) : le trajet utilisera l'avion dès qu'il est plus rapide que le
-   * terrestre. Le jeu QUOTIDIEN garde son propre tirage au sort 40 % sans
-   * avion (NO_AIR_PROBABILITY dans daily-challenge.ts) — inchangé ici.
+   * terrestre. Le jeu QUOTIDIEN tire son empreinte carbone à chaque
+   * itinéraire (« sans contraintes » / « empreinte minimale », voir
+   * dailyCarbonForSlot dans daily-challenge.ts) — ce tirage n'a lieu ici
+   * que pour le quotidien ; à la demande, c'est le paramètre `carbon`.
    */
   airAllowed: boolean;
   /** Borne min de distance (km) selon que l'avion est autorisé. */
@@ -45,14 +63,15 @@ export interface ScopeFilter {
 
 /**
  * Les périmètres connus. « europe » = départ France (gare) → destination
- * Europe hors France, avion possible (dès qu'il est plus rapide — plus de
- * tirage au sort comme dans le quotidien). « france » = départ et arrivée en
- * France, 100 % rail.
+ * Europe hors France, avion possible dès qu'il est plus rapide (à la
+ * demande : selon l'empreinte carbone choisie ; au quotidien : selon le
+ * tirage « sans contraintes » / « empreinte minimale » de l'itinéraire).
+ * « france » = départ et arrivée en France, 100 % rail.
  */
 export const SCOPE_FILTERS: Record<OnDemandScope, ScopeFilter> = {
   europe: {
     label: "Europe",
-    origin: (c) => c.country === "FR" && c.hasTrainStation,
+    origin: isOriginCity,
     destination: (c) => c.country !== "FR",
     airAllowed: true, // l'avion sera retenu dès qu'il est plus rapide
     minKm: (allowAir) => (allowAir ? MIN_KM_EU_AIR : MIN_KM_EU_TRAIN),
@@ -61,7 +80,7 @@ export const SCOPE_FILTERS: Record<OnDemandScope, ScopeFilter> = {
   },
   france: {
     label: "France & train",
-    origin: (c) => c.country === "FR" && c.hasTrainStation,
+    origin: isOriginCity,
     destination: (c) => c.country === "FR",
     airAllowed: false, // 100 % rail : jamais d'avion
     minKm: () => MIN_KM_FR,
@@ -98,7 +117,9 @@ export interface SelectAdHocOptions {
  * Sélection d'une paire pour un match à la demande — fonction PURE, testée :
  * le périmètre n'intervient QUE via `filter` (ScopeFilter). Le seuil de
  * population (`minPopulation`, selon la difficulté choisie) ne filtre QUE la
- * destination. PRNG seedé par `seedKey` (+ attempt) : reproductible.
+ * destination ; le DÉPART a son propre seuil fixe (MIN_ORIGIN_POPULATION,
+ * dans le prédicat `filter.origin`). PRNG seedé par `seedKey` (+ attempt) :
+ * reproductible.
  */
 export function selectAdHocPair(
   cities: readonly CityRecord[],
@@ -119,7 +140,8 @@ export function selectAdHocPair(
 
   // Avion autorisé si le périmètre le permet ET si l'empreinte carbone est
   // « unconstrained » (seul mode avec avion) : décision déterministe, sans
-  // tirage au sort (le tirage 40 % sans avion reste réservé au quotidien).
+  // tirage au sort (le tirage « sans contraintes » / « empreinte minimale »
+  // est fait en amont, dans la config — quotidien : dailyCarbonForSlot).
   // « no-air » et « minimal » restent 100 % terrestres.
   const allowAir = (opts.carbon ?? "unconstrained") === "unconstrained" && filter.airAllowed;
   const minKm = filter.minKm(allowAir);

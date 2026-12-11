@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import type { HomeSummary } from "@/lib/game-types";
+import { LOGO_SRC } from "@/lib/logo";
 
 export default function HomeScreen() {
   const [summary, setSummary] = useState<HomeSummary | null>(null);
@@ -48,11 +49,12 @@ export default function HomeScreen() {
       <header className="dm-topbar">
         <span className="dm-logo">
           <Image
-            src="/logo.jpeg"
+            src={LOGO_SRC}
             alt=""
             width={40}
             height={24}
             className="dm-logo-img"
+            unoptimized
             priority
           />
           <span className="dm-logo-text">
@@ -65,6 +67,15 @@ export default function HomeScreen() {
       </header>
 
       <main className="dm-home">
+        <Image
+          src={LOGO_SRC}
+          alt="Logo Itinaris"
+          width={1024}
+          height={768}
+          className="dm-home-logo"
+          unoptimized
+          priority
+        />
         <p className="dm-eyebrow">Devinez la destination</p>
         <h1 className="dm-title">
           Une ville de départ, une durée de trajet : devinez l&apos;itinéraire <span>mystère</span>
@@ -125,10 +136,27 @@ export default function HomeScreen() {
                   Partie du {summary.date} terminée, voici ton score :
                 </p>
                 <p className="dm-mode-score">{summary.totalScore} pts</p>
-                <p className="dm-mode-squares" aria-label="Résultat des itinéraires">
+                <p className="dm-mode-squares" aria-label="Performance par itinéraire">
                   {summary.routes.map((r) => (
-                    <span key={r.index} title={`Itinéraire ${r.index} — ${r.score} pts`}>
-                      {r.squares || "—"}{" "}
+                    <span
+                      key={r.index}
+                      className={
+                        "dm-score-badge" +
+                        (r.status === "WON" ? " dm-score-won" : r.status === "LOST" ? " dm-score-lost" : "")
+                      }
+                      title={
+                        r.status === "WON"
+                          ? `Itinéraire ${r.index} — trouvé en ${r.attemptCount} essai${r.attemptCount > 1 ? "s" : ""} (${r.score} pts)`
+                          : r.status === "LOST"
+                            ? `Itinéraire ${r.index} — non trouvé, à ${r.lastDistanceKm ?? "?"} km du but (${r.score} pts)`
+                            : `Itinéraire ${r.index} — non joué`
+                      }
+                    >
+                      {r.status === "WON"
+                        ? r.attemptCount
+                        : r.status === "LOST"
+                          ? (r.lastDistanceKm ?? "—") + " km"
+                          : "—"}
                     </span>
                   ))}
                 </p>

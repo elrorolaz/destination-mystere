@@ -98,13 +98,13 @@ const journey: Journey = {
 describe("buildHints (fixture Reims → Vienne)", () => {
   it("indice A : catégories des segments de transport, sans les correspondances", () => {
     expect(buildHints(journey)[0]!.body).toBe(
-      "Train  →  Transports urbains  →  Transports urbains  →  Avion  →  Train",
+      "Train  →  Transports en commun  →  Transports en commun  →  Avion  →  Train",
     );
   });
 
   it("indice B : catégories et durées des segments", () => {
     expect(buildHints(journey)[1]!.body).toBe(
-      "Train · 46 min  →  Transports urbains · 4 min  →  Transports urbains · 34 min  →  Avion · 110 min  →  Train · 27 min",
+      "Train · 46 min  →  Transports en commun · 4 min  →  Transports en commun · 34 min  →  Avion · 110 min  →  Train · 27 min",
     );
   });
 
@@ -180,7 +180,7 @@ describe("buildHints (fixture Reims → Vienne)", () => {
     );
   });
 
-  it("indice A : RER = « Transports urbains » (jamais « Train »), TER = « Train »", () => {
+  it("indice A : RER = « Transports en commun » (jamais « Train »), TER = « Train »", () => {
     const mixed: Journey = {
       totalDurationMin: 100,
       segments: [
@@ -192,9 +192,9 @@ describe("buildHints (fixture Reims → Vienne)", () => {
         { index: 5, kind: "rail", modeDetail: "TGV", lineOrCarrier: "Eurostar", durationMin: 15, from: "D", to: "E" },
       ],
     };
-    // TER et TGV (Eurostar) = « Train » ; RER et métro = « Transports urbains ».
+    // TER et TGV (Eurostar) = « Train » ; RER et métro = « Transports en commun ».
     expect(buildHints(mixed, "FR")[0]!.body).toBe(
-      "Train  →  Transports urbains  →  Transports urbains  →  Train",
+      "Train  →  Transports en commun  →  Transports en commun  →  Train",
     );
   });
 
@@ -228,7 +228,7 @@ describe("buildHints (fixture Reims → Vienne)", () => {
 });
 
 describe("indice A : l'autocar (bus longue distance ≥ 2 h) est une catégorie à part", () => {
-  it("kind intercity_bus → « Autocar » (jamais « Transports urbains »), distinct du train", () => {
+  it("kind intercity_bus → « Autocar » (jamais « Transports en commun »), distinct du train", () => {
     const withCoach: Journey = {
       totalDurationMin: 400,
       segments: [
@@ -237,7 +237,7 @@ describe("indice A : l'autocar (bus longue distance ≥ 2 h) est une catégorie 
         { index: 3, kind: "urban", modeDetail: "Bus", lineOrCarrier: "Bus 42", durationMin: 20, from: "C", to: "D" },
       ],
     };
-    expect(buildHints(withCoach, "DE")[0]!.body).toBe("Train  →  Autocar  →  Transports urbains");
+    expect(buildHints(withCoach, "DE")[0]!.body).toBe("Train  →  Autocar  →  Transports en commun");
     // Indice B : la durée de l'autocar est affichée comme les autres.
     expect(buildHints(withCoach, "DE")[1]!.body).toContain("Autocar · 300 min");
   });

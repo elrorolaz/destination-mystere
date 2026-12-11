@@ -17,18 +17,20 @@ export interface Hint {
   body: string;
 }
 
-/** Catégories de l'indice A (§1.2) : quatre familles, jamais le détail. */
+/** Catégories de l'indice A (§1.2) : quatre familles, jamais le détail —
+ * avion, train, transports en commun, autocar (bus longue distance ≥ 2 h). */
 const CATEGORY: Record<TransportMode, string> = {
   rail: "Train",
   air: "Avion",
-  urban: "Transports urbains",
+  urban: "Transports en commun",
   intercity_bus: "Autocar",
 };
 
 /**
  * Catégorie de l'indice A pour un segment de transport : le RER (et assimilés
- * : DLR, Overground…) compte comme TRANSPORT EN COMMUN (« Transports urbains »),
- * jamais comme « Train » ; chaque TER, TGV, Intercités… reste un « Train ».
+ * : DLR, Overground…) compte comme TRANSPORT EN COMMUN (« Transports en
+ * commun »), jamais comme « Train » ; chaque TER, TGV, Intercités… reste un
+ * « Train ». Un bus de 2 h ou plus est un « Autocar » (kind intercity_bus).
  */
 function categoryOf(s: JourneySegment): string {
   if (s.kind === "rail" && /^(RER|DLR|Overground|Elizabeth line)/i.test(s.modeDetail)) {

@@ -7,8 +7,8 @@ import { formatHintBody, splitHintSegments } from "../src/lib/format/hint-body.t
 
 describe("formatHintBody", () => {
   it("indice B : minutes → heures et minutes", () => {
-    expect(formatHintBody("B", "Train · 38 min  →  Avion · 107 min  →  Transports urbains · 31 min")).toBe(
-      "Train · 38 min  →  Avion · 1 h 47  →  Transports urbains · 31 min",
+    expect(formatHintBody("B", "Train · 38 min  →  Avion · 107 min  →  Transports en commun · 31 min")).toBe(
+      "Train · 38 min  →  Avion · 1 h 47  →  Transports en commun · 31 min",
     );
   });
 
@@ -18,7 +18,7 @@ describe("formatHintBody", () => {
   });
 
   it("les autres indices ne sont pas modifiés", () => {
-    const a = "Train  →  Avion  →  Transports urbains";
+    const a = "Train  →  Avion  →  Transports en commun";
     const c = "TER Grand Est · TGV inOui · Air France";
     const d = "Le trajet s'arrête à Nancy";
     expect(formatHintBody("A", a)).toBe(a);
@@ -33,8 +33,8 @@ describe("formatHintBody", () => {
 
 describe("splitHintSegments — logos des modes (indices A et B)", () => {
   it("indice A : chaque mode est reconnu avec son logo", () => {
-    expect(splitHintSegments("Transports urbains  →  Avion  →  Train")).toEqual([
-      { emoji: "🚇", label: "Transports urbains", rest: "" },
+    expect(splitHintSegments("Transports en commun  →  Avion  →  Train")).toEqual([
+      { emoji: "🚌", label: "Transports en commun", rest: "" },
       { emoji: "✈️", label: "Avion", rest: "" },
       { emoji: "🚆", label: "Train", rest: "" },
     ]);
@@ -56,10 +56,10 @@ describe("splitHintSegments — logos des modes (indices A et B)", () => {
 });
 
 describe("splitHintSegments — logo de l'autocar", () => {
-  it("« Autocar » est reconnu avec son propre logo 🚍 (distinct des transports urbains 🚇)", () => {
-    const segs = splitHintSegments("Train  →  Autocar  →  Transports urbains");
+  it("« Autocar » est reconnu avec son propre logo 🚍 (distinct des transports urbains 🚌)", () => {
+    const segs = splitHintSegments("Train  →  Autocar  →  Transports en commun");
     expect(segs[0]).toMatchObject({ label: "Train", emoji: "🚆" });
     expect(segs[1]).toMatchObject({ label: "Autocar", emoji: "🚍" });
-    expect(segs[2]).toMatchObject({ label: "Transports urbains", emoji: "🚇" });
+    expect(segs[2]).toMatchObject({ label: "Transports en commun", emoji: "🚌" });
   });
 });

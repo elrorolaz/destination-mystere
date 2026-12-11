@@ -1,15 +1,18 @@
-// Diagnostic : pourquoi n'obtient-on que des itinéraires en France ?
+// Diagnostic : quelle empreinte carbone et quelle paire pour les itinéraires
+// du quotidien ?
 //
 //   npm run diagnose:zone
 //
 // 1. Compte les villes FR / Europe en base et les références de clusters.
-// 2. Pour 12 dates, tire la paire déterministe (avec filtre isRef) et affiche
-//    la zone, la paire et la distance.
-// 3. Pour une paire EU, tente la planification réelle et affiche le verdict.
+// 2. Pour 12 dates, tire la paire déterministe de chaque slot (config
+//    quotidienne : périmètre europe + empreinte tirée au sort) et affiche
+//    l'empreinte, la paire et la distance.
+// 3. Pour une paire tirée, tente la planification réelle et affiche le verdict.
 
 import { getCitiesCache } from "../src/server/cities.ts";
 import { getMajorAirports } from "../src/server/dev-journey.ts";
-import { selectCityPair } from "../src/server/daily-challenge.ts";
+import { dailyConfigForSlot, minPopulationForSlot } from "../src/server/daily-challenge.ts";
+import { SCOPE_FILTERS, selectAdHocPair } from "../src/server/scope-filters.ts";
 import { planJourney } from "../src/server/routing/planner.ts";
 import { defaultRouter } from "../src/server/routing/router.ts";
 import { resolveEndpoint } from "../src/server/routing/transitous.ts";
@@ -37,28 +40,46 @@ async function main() {
     const d = new Date(Date.UTC(2026, 10, 23 + i)); // à partir du 2026-11-23
     dates.push(d.toISOString().slice(0, 10));
   }
-  let nbFR = 0;
-  let nbEU = 0;
+  let nbMinimal = 0;
+  let nbUnconstrained = 0;
   for (const dateKey of dates) {
-    const pair = selectCityPair(cities, dateKey, 0, { isRef: (id) => clusters.isRef(id) });
-    if (!pair) {
-      console.log(`${dateKey}: AUCUNE PAIRE`);
-      continue;
+    for (let slot = 1; slot <= 3; slot++) {
+      const config = dailyConfigForSlot(dateKey, slot);
+      const pair = selectAdHocPair(
+        cities,
+        dateKey + "#r" + slot,
+        SCOPE_FILTERS.europe,
+        minPopulationForSlot(slot),
+        0,
+        { isRef: (id) => clusters.isRef(id), carbon: config.carbon },
+      );
+      if (!pair) {
+        console.log(`${dateKey} slot ${slot}: AUCUNE PAIRE`);
+        continue;
+      }
+      const km = Math.round(haversineKm(pair.origin.lat, pair.origin.lng, pair.dest.lat, pair.dest.lng));
+      if (config.carbon === "minimal") nbMinimal++;
+      else nbUnconstrained++;
+      console.log(
+        `${dateKey} slot ${slot}: carbon=${config.carbon} (difficulté ${config.difficulty})  ${pair.origin.name} → ${pair.dest.name} (${pair.dest.country})  ${km} km`,
+      );
     }
-    const km = Math.round(haversineKm(pair.origin.lat, pair.origin.lng, pair.dest.lat, pair.dest.lng));
-    if (pair.zone === "FR") nbFR++;
-    else nbEU++;
-    console.log(
-      `${dateKey}: zone=${pair.zone}  ${pair.origin.name} → ${pair.dest.name} (${pair.dest.country})  ${km} km`,
-    );
   }
-  console.log(`\nSur 12 dates: ${nbFR} FR, ${nbEU} EU`);
+  console.log(`\nSur 12 dates × 3 slots: ${nbMinimal} « empreinte minimale », ${nbUnconstrained} « sans contraintes »`);
 
-  // Tente une planification réelle sur les 3 premières paires EU trouvées.
+  // Tente une planification réelle sur les 3 premières paires tirées.
   let tested = 0;
   for (const dateKey of dates) {
-    const pair = selectCityPair(cities, dateKey, 0, { isRef: (id) => clusters.isRef(id) });
-    if (!pair || pair.zone !== "EU") continue;
+    const config = dailyConfigForSlot(dateKey, 1);
+    const pair = selectAdHocPair(
+      cities,
+      dateKey + "#r1",
+      SCOPE_FILTERS.europe,
+      minPopulationForSlot(1),
+      0,
+      { isRef: (id) => clusters.isRef(id), carbon: config.carbon },
+    );
+    if (!pair) continue;
     tested++;
     console.log(`\nPlanification réelle ${pair.origin.name} → ${pair.dest.name} (${dateKey})…`);
     const router = defaultRouter();
@@ -80,7 +101,13 @@ async function main() {
         const acc2 = await router.plan({ name: toA.iata, lat: toA.lat, lng: toA.lng }, destEp, "2026-11-23T07:00:00Z", 3);
         console.log(`  accès ${toA.iata}→arrivée: ${acc2.length} itinéraires, durées=${acc2.map((i) => i.durationMin).join(",") || "—"}`);
       }
-      const planned = await planJourney(originEp, destEp, { router, airports, dateKey });
+      const planned = await planJourney(originEp, destEp, {
+        router,
+        airports,
+        dateKey,
+        allowAir: pair.allowAir,
+        excludeLongBus: config.carbon === "minimal",
+      });
       console.log(`verifié: ${planned.verified.ok}  raisons: ${planned.verified.reasons.join("; ") || "—"}`);
       console.log(`segments: ${planned.journey.segments.length}, durée ${planned.journey.totalDurationMin} min`);
       for (const s of planned.journey.segments) {

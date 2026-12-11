@@ -8,8 +8,10 @@
 // occuper l'attente.
 
 import { useEffect, useState } from "react";
+import Image from "next/image";
 import { FUN_FACTS, funFactAt } from "@/lib/fun-facts";
 import { formatEta, type GenerationProgress } from "@/lib/generation-progress";
+import { LOGO_SRC } from "@/lib/logo";
 
 /** Intervalle de rotation des fun facts (ms). */
 const FACT_ROTATION_MS = 5000;
@@ -42,6 +44,15 @@ export default function LoadingOverlay({
     <div className="dm-loading" role="status" aria-live="polite">
       <div className="dm-loading-inner">
         <div className="dm-loading-card">
+          <Image
+            src={LOGO_SRC}
+            alt="Logo Itinaris"
+            width={1024}
+            height={768}
+            className="dm-loading-logo"
+            unoptimized
+            priority
+          />
           <div className="dm-spinner" aria-hidden="true" />
           <p className="dm-loading-title">{title}</p>
           <div

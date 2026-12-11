@@ -1,160 +1,109 @@
-// Génération quotidienne du défi (M2, spécification §6) :
+// Génération quotidienne du défi (M2, spécification §6) — UN SEUL PROGRAMME :
+// le défi QUOTIDIEN est une partie à la demande dont la configuration est
+// dérivée de la date : périmètre « europe », ROUTE_COUNT itinéraires de
+// difficulté croissante (le paramètre `difficulty` : easy → normal → hard),
+// empreinte carbone tirée au sort à chaque itinéraire (« sans contraintes » /
+// « empreinte minimale »), distance au but affichée.
+//
+// La sélection des villes, le filtrage par périmètre, le choix des modes de
+// transport et la planification passent par le MÊME code que la partie à la
+// demande (scope-filters.ts + ad-hoc-fill.ts + routing/planner.ts) : toute
+// modification du jeu à la demande s'applique donc automatiquement au
+// quotidien, dès lors qu'il s'agit de la même configuration.
+//
 //   1. sélection DÉTERMINISTE du duo de villes — PRNG seedé par la clé de
 //      date AAAA-MM-JJ (Europe/Paris) : même duo pour tous, rejouable (§6.2) ;
-//   2. planification de l'itinéraire (planner.ts : API SNCF/Navitia si
-//      SNCF_API_TOKEN est renseigné, sinon estimation paramétrique ; vols
-//      estimés par distance orthodromique §5.2) ;
-//   3. stockage dans DailyChallenge (upsert, une ligne par date).
-//
-// La zone de destination est tirée à 50/50 France / Europe (décision produit :
-// « pas un avion à chaque trajet » — la spec §1.1 disait hors France, la
-// maquette v5 et le choix produit généralisent à la France).
+//   2. planification de l'itinéraire par le planner partagé, puis vérifiée
+//      (M2) — en « sans contraintes », un itinéraire en avion est calculé et
+//      retenu s'il est plus rapide ; en « empreinte minimale », aucun avion
+//      ni autocar longue distance ;
+//   3. stockage dans DailyRoute (upsert, une ligne par (date, routeIndex)).
 
 import { Prisma } from "@prisma/client";
 import { db } from "../lib/db.ts";
-import { haversineKm } from "../lib/geo/haversine.ts";
-import type { CityRecord } from "../lib/geo/types.ts";
-import { getCitiesCache } from "./cities.ts";
-import { getMajorAirports } from "./dev-journey.ts";
-import { pick, prngFromDateKey } from "./prng.ts";
-import { planJourney } from "./routing/planner.ts";
-import { defaultRouter, type Router } from "./routing/router.ts";
-import { resolveEndpoint } from "./routing/transitous.ts";
+import { ROUTE_COUNT } from "../lib/game-types.ts";
+import {
+  difficultyForSlot,
+  minPopulationForDifficulty,
+  type CarbonOption,
+  type OnDemandConfig,
+} from "../lib/on-demand.ts";
 import type { DailyJourney, Journey } from "./routing/types.ts";
+import type { Router } from "./routing/router.ts";
+import { prngFromDateKey } from "./prng.ts";
+import { buildGenEnv, generateAdHocRoute } from "./ad-hoc-fill.ts";
 
-/** Bornes de distance du tirage (km orthodromiques). */
-export const MIN_KM_FR = 100;
-export const MAX_KM_FR = 900;
-/** Europe 100 % train (sans avion) : trajets atteignables en rail. */
-export const MIN_KM_EU_TRAIN = 250;
-export const MAX_KM_EU_TRAIN = 1000;
-/** Europe avec avion : assez loin pour justifier un vol. */
-export const MIN_KM_EU_AIR = 600;
-export const MAX_KM_EU = 1800;
-/** Probabilité d'un itinéraire SANS avion (100 % terrestre) : 40 %. */
-export const NO_AIR_PROBABILITY = 0.4;
+// Bornes de distance des périmètres (définies avec les ScopeFilter).
+export {
+  MAX_KM_EU,
+  MAX_KM_EU_TRAIN,
+  MAX_KM_FR,
+  MIN_KM_EU_AIR,
+  MIN_KM_EU_TRAIN,
+  MIN_KM_FR,
+} from "./scope-filters.ts";
+
 /**
- * Population minimale (incluse) exigée de la DESTINATION selon le slot de
- * l'itinéraire dans la journée — difficulté échelonnée (ne concerne QUE la
- * ville d'arrivée ; le départ peut être n'importe quelle ville du corpus) :
- *   slot 1 → uniquement les villes majeures (≥ 50 000 hab.) ;
- *   slot 2 → villes de plus de 20 000 hab. (≥ 20 000) ;
- *   slot 3 → toutes les villes du corpus (0 = aucune borne).
+ * Probabilité qu'un itinéraire du jour soit tiré en « empreinte minimale »
+ * (100 % terrestre sans autocar longue distance) plutôt qu'en
+ * « sans contraintes » (tous modes, avion compris) : 40 %.
  */
-export const SLOT_MIN_POPULATION: readonly number[] = [50000, 20000, 0];
+export const MINIMAL_CARBON_PROBABILITY = 0.4;
 
-/** Population minimale de la DESTINATION pour le slot (1..3, borné). */
+/**
+ * Seuil de population de la DESTINATION pour le slot de l'itinéraire dans la
+ * journée — n'est que le paramètre `difficulty` de la config : la difficulté
+ * échelonnée du quotidien passe par la même table que la partie à la demande
+ * (minPopulationForDifficulty), pas par une seconde table.
+ */
 export function minPopulationForSlot(slot: number): number {
-  const i = Math.min(Math.max(Math.trunc(slot) - 1, 0), SLOT_MIN_POPULATION.length - 1);
-  return SLOT_MIN_POPULATION[i] ?? 0;
-}
-
-export type ChallengeZone = "FR" | "EU";
-
-export interface CityPair {
-  origin: CityRecord;
-  dest: CityRecord;
-  zone: ChallengeZone;
-  /** false = itinéraire 100 % terrestre (le planner n'envisage pas l'avion). */
-  allowAir: boolean;
-}
-
-export interface SelectPairOptions {
-  /** Restreint aux villes de référence de cluster (affichées/cliquables). */
-  isRef?: (cityId: string) => boolean;
-  /** Force la zone (réessais d'une même date : on reste dans la zone tirée). */
-  forceZone?: ChallengeZone;
-  /** Force allowAir (réessais : on garde le mode avion/terrestre tiré). */
-  forceAllowAir?: boolean;
-  /**
-   * Paires « originId>destId » déjà prises par un autre itinéraire du même
-   * jour : jamais réutilisées (les 3 itinéraires du jour sont distincts).
-   */
-  exclude?: ReadonlySet<string>;
-  /**
-   * Population minimale (incluse) exigée de la DESTINATION uniquement :
-   * échelonnement de la difficulté (minPopulationForSlot(slot)). Le départ
-   * n'est PAS contraint par ce seuil. Défaut 0 = toutes les villes du corpus.
-   */
-  minPopulation?: number;
+  return minPopulationForDifficulty(difficultyForSlot(slot));
 }
 
 /**
- * Sélection déterministe du duo (fonction PURE, testée) : PRNG seedé par la
- * date → mêmes villes pour tous les joueurs, reproductible à l'identique.
- * `attempt` fait avancer la séquence de tirages (réessais vérifiés, M2).
- *
- * Tirage : 40 % d'itinéraires SANS avion (NO_AIR_PROBABILITY) — zone FR ou
- * Europe proche en train ; sinon Europe avec avion (assez loin). Départ
- * français avec gare (n'importe quelle ville du corpus, sans borne de
- * population), bornes de distance selon la zone. `opts.isRef`
- * (design clusters) restreint aux villes de référence de cluster : seules
- * elles sont affichées et cliquables sur la carte.
+ * Empreinte carbone tirée au sort pour l'itinéraire `slot` d'une date —
+ * fonction PURE et déterministe (PRNG seedé par « date#r<slot> », la même
+ * graine que la sélection de la paire) : « minimal » avec
+ * MINIMAL_CARBON_PROBABILITY, sinon « unconstrained ».
  */
-export function selectCityPair(
-  cities: readonly CityRecord[],
-  dateKey: string,
-  attempt = 0,
-  opts: SelectPairOptions = {},
-): CityPair | null {
-  const onlyRefs = (c: CityRecord): boolean => !opts.isRef || opts.isRef(c.id);
-  // Difficulté échelonnée : le seuil de population ne filtre QUE la
-  // destination. Le départ = n'importe quelle ville française avec gare du
-  // corpus (aucune borne de population), à chaque itinéraire.
-  const minPop = opts.minPopulation ?? 0;
-  const rng = prngFromDateKey(attempt === 0 ? dateKey : dateKey + "#" + attempt);
-  const origins = cities.filter(
-    (c) => c.country === "FR" && c.hasTrainStation && onlyRefs(c),
-  );
-  if (origins.length === 0) return null;
+export function dailyCarbonForSlot(dateKey: string, slot = 1): CarbonOption {
+  const seedKey = dateKey + "#r" + slot;
+  const rng = prngFromDateKey(seedKey);
+  return rng() < MINIMAL_CARBON_PROBABILITY ? "minimal" : "unconstrained";
+}
 
-  const noAir = rng() < NO_AIR_PROBABILITY; // 40 % sans avion
-  const zone: ChallengeZone = opts.forceZone ?? (noAir ? (rng() < 0.5 ? "FR" : "EU") : "EU");
-  // Jamais de vol France → France ; avec avion uniquement en zone EU tirée « avec avion ».
-  const allowAir = zone === "FR" ? false : (opts.forceAllowAir ?? !noAir);
-
-  const dests = cities.filter(
-    (c) =>
-      (zone === "FR" ? c.country === "FR" : c.country !== "FR") &&
-      c.population >= minPop &&
-      onlyRefs(c),
-  );
-  if (dests.length === 0) return null;
-
-  const minKm = zone === "FR" ? MIN_KM_FR : allowAir ? MIN_KM_EU_AIR : MIN_KM_EU_TRAIN;
-  const maxKm = zone === "FR" ? MAX_KM_FR : allowAir ? MAX_KM_EU : MAX_KM_EU_TRAIN;
-  for (let attempt = 0; attempt < 200; attempt++) {
-    const origin = pick(rng, origins);
-    const dest = pick(rng, dests);
-    if (!origin || !dest || dest.id === origin.id) continue;
-    if (opts.exclude?.has(origin.id + ">" + dest.id)) continue;
-    const km = haversineKm(origin.lat, origin.lng, dest.lat, dest.lng);
-    if (km < minKm || km > maxKm) continue;
-    return { origin, dest, zone, allowAir };
-  }
-  return null;
+/**
+ * La configuration de partie à la demande que représente le défi quotidien
+ * pour l'itinéraire `slot` de la date `dateKey` : périmètre Europe, 3
+ * manches, distance affichée, difficulté échelonnée, empreinte carbone tirée
+ * au sort. C'est la config qu'un joueur obtiendrait en lançant à la demande
+ * scope=europe + cette difficulté + ce carbon.
+ */
+export function dailyConfigForSlot(dateKey: string, slot = 1): OnDemandConfig {
+  return {
+    scope: "europe",
+    difficulty: difficultyForSlot(slot),
+    rounds: ROUTE_COUNT,
+    showDistance: true,
+    carbon: dailyCarbonForSlot(dateKey, slot),
+  };
 }
 
 export interface GeneratedChallenge extends DailyJourney {
-  /** Source des tronçons : « transitous » / « navitia », toujours « +verified ». */
-  source: string;
-  zone: ChallengeZone;
-  /** false = itinéraire 100 % terrestre (40 % des tirages, NO_AIR_PROBABILITY). */
+  /** Empreinte carbone tirée au sort pour cet itinéraire. */
+  carbon: CarbonOption;
+  /** true en « sans contraintes » : l'avion est envisagé (retenu s'il est plus rapide). */
   allowAir: boolean;
   /** Slot de l'itinéraire dans la journée (1..ROUTE_COUNT). */
   routeIndex: number;
-  /** Motifs de rejet des paires précédentes (vide si la 1ʳᵉ passe). */
-  rejected: string[];
 }
 
 export interface GenerateOptions {
-  /** Nombre max de paires seedées à essayer (chacune doit être vérifiée). */
-  maxPairs?: number;
   router?: Router;
   /**
    * Slot de l'itinéraire dans la journée (1..ROUTE_COUNT) : la graine du PRNG
-   * devient « date#r<slot> » pour slot > 1, afin que chaque itinéraire du jour
-   * soit déterministe ET distinct des autres.
+   * devient « date#r<slot> », afin que chaque itinéraire du jour soit
+   * déterministe ET distinct des autres.
    */
   slot?: number;
   /** Paires déjà prises par les autres itinéraires du même jour. */
@@ -162,91 +111,41 @@ export interface GenerateOptions {
 }
 
 /**
- * Génère (sans stocker) le défi d'une date : paires déterministes (seed =
- * date, ou date#r<slot> pour les itinéraires suivants) essayées dans l'ordre,
- * itinéraire calculé par le routeur RÉEL puis VÉRIFIÉ (existence + optimalité,
- * verify.ts) ; la première paire vérifiée gagne. Lance une erreur sinon —
- * l'appelant bascule alors sur le repli (fixture).
+ * Génère (sans stocker) le défi d'une date : délègue ENTIÈREMENT à la
+ * génération à la demande (buildGenEnv + generateAdHocRoute, seed = date) avec
+ * la config quotidienne dérivée de la date — paires seedées déterministes
+ * vérifiées une à une (pas de repli aléatoire : même duo pour tous les
+ * joueurs), itinéraire calculé par le routeur RÉEL puis VÉRIFIÉ (M2).
+ * Lance une erreur si aucune paire n'est vérifiée — l'appelant bascule alors
+ * sur le repli (fixture).
  */
 export async function generateDailyChallenge(
   dateKey: string,
   opts: GenerateOptions = {},
 ): Promise<GeneratedChallenge> {
-  const cache = await getCitiesCache();
-  if (!cache) {
-    throw new Error("Aucune ville en base : npm run prepare:data && npm run data:import");
-  }
-  const airports = await getMajorAirports();
-  const maxPairs = opts.maxPairs ?? 10;
-  const rejected: string[] = [];
   const slot = opts.slot ?? 1;
-  // Graine par itinéraire : slot 1 garde la seed « date » historique, les
-  // suivants prennent « date#r<slot> » (déterministe, distinct).
-  const seedKey = slot > 1 ? dateKey + "#r" + slot : dateKey;
-
-  const router = opts.router ?? defaultRouter();
-  // Zone et mode avion tirés au premier essai, puis FORCÉS pour les réessais :
-  // si la date tire « Europe », on essaie jusqu'à maxPairs paires EU (sinon un
-  // rejet de planification ferait retomber systématiquement sur du France).
-  let firstZone: ChallengeZone | null = null;
-  let firstAllowAir: boolean | null = null;
-  for (let attempt = 0; attempt < maxPairs; attempt++) {
-    const pair = selectCityPair(cache.cities, seedKey, attempt, {
-      isRef: (id) => cache.clusters.isRef(id),
-      forceZone: firstZone ?? undefined,
-      forceAllowAir: firstAllowAir ?? undefined,
-      exclude: opts.exclude,
-      // Difficulté échelonnée : le seuil de population ne filtre QUE la
-      // destination, selon le slot.
-      minPopulation: minPopulationForSlot(slot),
-    });
-    if (!pair) break;
-    if (firstZone === null) {
-      firstZone = pair.zone;
-      firstAllowAir = pair.allowAir;
-    }
-    const label = pair.origin.name + " → " + pair.dest.name;
-    try {
-      // Planification gare → gare : l'origine a toujours une gare (§1.1),
-      // la destination quand elle en a une ; sinon centre-ville.
-      // Le pays est transmis : un trajet France → France reste 100 % rail
-      // (le candidat avion n'est construit que si les pays diffèrent).
-      // Les deux résolutions géocodées sont INDÉPENDANTES : en parallèle.
-      const [originEp, destEp] = await Promise.all([
-        resolveEndpoint(router, pair.origin, true),
-        resolveEndpoint(router, pair.dest, pair.dest.hasTrainStation),
-      ]);
-      const origin = { ...originEp, country: pair.origin.country };
-      const dest = { ...destEp, country: pair.dest.country };
-      const planned = await planJourney(origin, dest, {
-        router,
-        airports,
-        dateKey,
-        allowAir: pair.allowAir,
-      });
-      if (!planned.verified.ok) {
-        rejected.push(label + " : non vérifié (" + planned.verified.reasons.join("; ") + ")");
-        continue;
-      }
-      return {
-        challengeDate: dateKey,
-        originCityId: pair.origin.id,
-        destCityId: pair.dest.id,
-        totalDurationMin: planned.journey.totalDurationMin,
-        segments: planned.journey.segments,
-        source: planned.source + "+verified",
-        zone: pair.zone,
-        allowAir: pair.allowAir,
-        routeIndex: slot,
-        rejected,
-      };
-    } catch (err) {
-      rejected.push(label + " : " + (err as Error).message);
-    }
+  const config = dailyConfigForSlot(dateKey, slot);
+  const env = await buildGenEnv(config, dateKey, {
+    router: opts.router,
+    dateKey,
+    exclude: opts.exclude,
+  });
+  const route = await generateAdHocRoute(env, slot, { randomFallback: false });
+  if (!route) {
+    throw new Error(
+      "Aucune paire vérifiée pour " + dateKey + " (slot " + slot + ", carbon " + config.carbon + ")",
+    );
   }
-  throw new Error(
-    "Aucune paire vérifiée pour " + dateKey + " (" + maxPairs + " essais) : " + rejected.join(" | "),
-  );
+  return {
+    challengeDate: dateKey,
+    originCityId: route.originCityId,
+    destCityId: route.destCityId,
+    totalDurationMin: route.totalDurationMin,
+    segments: route.journey.segments,
+    carbon: config.carbon,
+    allowAir: config.carbon === "unconstrained",
+    routeIndex: slot,
+  };
 }
 
 /**

@@ -174,7 +174,7 @@ export function kindOfMotisMode(mode: string | undefined): LegKind {
 /**
  * Kind du leg connaissant son modeDetail : un RER (REGIONAL_RAIL en ligne
  * A–E) est un TRANSPORT EN COMMUN (urbain), pas un « train » — l'indice A le
- * compte dans « Transports urbains ». Un TER reste un train (rail).
+ * compte dans « Transports en commun ». Un TER reste un train (rail).
  */
 export function kindOfMotisLeg(mode: string | undefined, modeDetail: string): LegKind {
   const kind = kindOfMotisMode(mode);

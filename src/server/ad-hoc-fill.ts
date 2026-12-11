@@ -55,11 +55,16 @@ export function setAdHocRouterOverride(r: Router | null): void {
   routerOverride = r;
 }
 
-/** Construit l'environnement de génération pour une config (seed explicite). */
+/**
+ * Construit l'environnement de génération pour une config (seed explicite).
+ * C'est AUSSI le point d'entrée du jeu QUOTIDIEN : generateDailyChallenge
+ * (daily-challenge.ts) construit ici la config dérivée de la date, avec la
+ * seed = clé de date — un seul programme de génération pour les deux modes.
+ */
 export async function buildGenEnv(
   config: OnDemandConfig,
   seed: string,
-  opts: { router?: Router } = {},
+  opts: { router?: Router; dateKey?: string; exclude?: ReadonlySet<string> } = {},
 ): Promise<GenEnv> {
   const cache = await getCitiesCache();
   if (!cache) throw new Error("Aucune ville en base (npm run data:import)");
@@ -71,8 +76,8 @@ export async function buildGenEnv(
     minPop: minPopulationForDifficulty(config.difficulty as OnDemandDifficulty),
     carbon: carbonForScope(config.scope as OnDemandScope, config.carbon),
     seed,
-    dateKey: parisDateKey(),
-    exclude: new Set<string>(),
+    dateKey: opts.dateKey ?? parisDateKey(),
+    exclude: opts.exclude ? new Set(opts.exclude) : new Set<string>(),
   };
 }
 
@@ -88,12 +93,22 @@ export interface GenRouteOpts {
   progressKey?: string;
   /** Index de base des étapes de cette route dans la progression globale. */
   progressBase?: number;
+  /**
+   * true (défaut) : après les paires seedées, repli sur un tirage aléatoire.
+   * false : génération 100 % déterministe (jeu QUOTIDIEN — le repli aléatoire
+   * casserait « même duo pour tous les joueurs ») ; null si tout échoue.
+   */
+  randomFallback?: boolean;
 }
 
 /** Sous-étapes d'une route, relatives à progressBase : 0=choix paire, 1=calcul, 2=vérif. */
 export const ROUTE_SUBSTEPS = ["Choix de la paire de villes", "Calcul de l'itinéraire", "Vérification des tronçons réels"] as const;
 
-/** Planifie et vérifie la paire, comme generateDailyChallenge (M2). */
+/**
+ * Planifie et vérifie la paire — utilisé par la partie À LA DEMANDE et par le
+ * jeu QUOTIDIEN (generateDailyChallenge délègue ici) : un seul programme de
+ * planification pour les deux modes.
+ */
 export async function planPair(
   env: GenEnv,
   origin: (typeof env.cache.cities)[number],
@@ -249,7 +264,10 @@ export async function generateAdHocRoute(
       );
     }
   }
-  // 2) Repli : tirage aléatoire (toujours paramétré par le filtre du périmètre).
+  // 2) Repli : tirage aléatoire (toujours paramétré par le filtre du
+  // périmètre) — désactivé pour le quotidien (randomFallback: false), où la
+  // génération doit rester déterministe (seed = date).
+  if (opts.randomFallback === false) return null;
   sub(0);
   const rand = Math.random;
   const origins = env.cache.cities.filter((c) => env.filter.origin(c) && isRef(c.id));

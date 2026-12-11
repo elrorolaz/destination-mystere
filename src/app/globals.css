@@ -46,6 +46,16 @@ a {
   padding: 4rem 1.25rem 2rem;
 }
 
+/* Grand logo sur l'écran d'accueil (remplacer public/logo.jpeg = seul changement). */
+.dm-home-logo {
+  display: block;
+  width: min(340px, 72%);
+  height: auto;
+  margin: 0 auto 1.4rem;
+  border-radius: 18px;
+  border: 1px solid rgba(232, 180, 74, 0.35);
+}
+
 .dm-eyebrow {
   margin: 0 0 0.5rem;
   color: var(--dm-gold);
@@ -177,6 +187,40 @@ a {
   margin: 0;
   font-size: 1.05rem;
   letter-spacing: 0.12em;
+  display: flex;
+  gap: 0.45rem;
+  justify-content: center;
+}
+
+/* Badge de performance par itinéraire : trouvé = nombre d'essais (vert),
+   non trouvé = distance du dernier essai au but (gris), non joué = « — ». */
+.dm-score-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.1rem;
+  height: 2.1rem;
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--dm-border);
+  background: var(--dm-ink);
+  color: var(--dm-mist);
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.dm-score-won {
+  background: rgba(74, 222, 128, 0.14);
+  border-color: rgba(74, 222, 128, 0.55);
+  color: #4ade80;
+}
+
+.dm-score-lost {
+  background: rgba(232, 180, 74, 0.1);
+  border-color: rgba(232, 180, 74, 0.4);
+  color: var(--dm-gold);
 }
 
 .dm-mode-cta {
@@ -1091,21 +1135,16 @@ a {
 
 /* ---------- Écran de chargement / progression (génération de l'itinéraire) ---------- */
 
+/* Plein écran fixe, scrollable : jamais tronqué même si la carte + fun facts
+   dépassent la hauteur du navigateur (petit écran). */
 .dm-loading {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(11, 16, 35, 0.82);
-  padding: 2rem;
-}
-
-/* En plein écran (reroll 🎲 pendant la partie) : on passe en fixed via cette classe. */
-.dm-wrap > .dm-loading {
   position: fixed;
+  inset: 0;
   z-index: 60;
+  display: flex;
+  overflow-y: auto;
+  background: rgba(11, 16, 35, 0.82);
+  padding: 2rem 1rem;
 }
 
 .dm-loading-card {
@@ -1116,6 +1155,16 @@ a {
   border-radius: 16px;
   padding: 1.6rem 1.8rem;
   box-shadow: 0 18px 60px rgba(0, 0, 0, 0.5);
+}
+
+/* Logo en grand sur l'écran de chargement. */
+.dm-loading-logo {
+  display: block;
+  width: min(190px, 52%);
+  height: auto;
+  margin: 0 auto 1.1rem;
+  border-radius: 14px;
+  border: 1px solid rgba(232, 180, 74, 0.35);
 }
 
 .dm-spinner {
@@ -1194,13 +1243,17 @@ a {
   font-size: 0.8rem;
 }
 
-/* Colonne verticale : carte de chargement + panneau fun facts en dessous. */
+/* Colonne verticale : carte de chargement + panneau fun facts en dessous.
+   margin: auto centre verticalement tout en laissant défiler si le contenu
+   dépasse la hauteur de l'écran (overflow-y auto du parent). */
 .dm-loading-inner {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 0.9rem;
+  width: 100%;
   max-width: 26rem;
+  margin: auto;
 }
 
 /* Panneau « Le saviez-vous ? » : fun facts / citations qui défilent. */
