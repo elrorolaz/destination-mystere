@@ -360,14 +360,14 @@ export interface MatchContext {
 
 type SessionRef = {
   id: string;
-  mode: string;
+  matchMode: string;
   adHocMatchId: string | null;
   currentRouteIndex: number;
 };
 
 /** Contexte du match d'une session : à la demande (AdHocMatch) ou quotidien. */
 export async function matchContextForSession(session: SessionRef): Promise<MatchContext> {
-  if (session.mode === "ON_DEMAND" && session.adHocMatchId) {
+  if (session.matchMode === "ON_DEMAND" && session.adHocMatchId) {
     const match = await db.adHocMatch.findUnique({ where: { id: session.adHocMatchId } });
     if (!match) throw new GameError("Match à la demande introuvable", 404);
     const stored = match.routes as unknown as StoredAdHocRoute[];
@@ -492,7 +492,7 @@ async function stateFor(guestKey: string): Promise<PublicChallengeState> {
 /** Session (match) À LA DEMANDE active d'un invité, avec son AdHocMatch. Null si aucune. */
 export async function getActiveAdHocSession(guestKey: string) {
   return db.gameSession.findFirst({
-    where: { guestKey, mode: "ON_DEMAND", status: "ACTIVE" },
+    where: { guestKey, matchMode: "ON_DEMAND", status: "ACTIVE" },
     // Ordre DÉTERMINISTE : startedAt peut être identique (deux créations dans
     // la même milliseconde) — le tie-break sur l'id évite que la session
     // « active » bascule d'une requête à l'autre (bug « itinéraire changé en
@@ -663,7 +663,7 @@ async function nextRouteInSession(
 
   const next = routeIndex + 1;
   let route = await ctx.routeAt(next);
-  if (!route && session.mode === "ON_DEMAND" && session.adHocMatchId) {
+  if (!route && session.matchMode === "ON_DEMAND" && session.adHocMatchId) {
     // Génération progressive : la route suivante n'est pas encore stockée
     // (l'arrière-plan n'a pas encore abouti) → on l'attend maintenant, en
     // synchrone, avant de changer de manche.

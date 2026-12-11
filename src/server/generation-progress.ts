@@ -166,7 +166,7 @@ export async function buildProgressPayload(guestKey: string): Promise<ProgressPa
   // Même requête que getActiveAdHocSession (reproduite ici pour éviter un
   // cycle d'imports game-service ↔ ad-hoc-fill ↔ generation-progress).
   const session = await db.gameSession.findFirst({
-    where: { guestKey, mode: "ON_DEMAND", status: "ACTIVE" },
+    where: { guestKey, matchMode: "ON_DEMAND", status: "ACTIVE" },
     orderBy: { startedAt: "desc" },
     include: { adHocMatch: true },
   });

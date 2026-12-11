@@ -161,7 +161,7 @@ async function startAdHocSession(
   const session = await db.gameSession.create({
     data: {
       guestKey,
-      mode: "ON_DEMAND",
+      matchMode: "ON_DEMAND",
       adHocMatchId: match.id,
       status: "ACTIVE",
       currentRouteIndex: 1,
@@ -174,7 +174,7 @@ async function startAdHocSession(
   // ACTIVE entre-temps (double POST) — on ne garde que la nouvelle, sinon
   // getActiveAdHocSession pourrait renvoyer l'ancienne (itinéraire différent).
   const others = await db.gameSession.findMany({
-    where: { guestKey, mode: "ON_DEMAND", status: "ACTIVE", id: { not: session.id } },
+    where: { guestKey, matchMode: "ON_DEMAND", status: "ACTIVE", id: { not: session.id } },
     select: { id: true, adHocMatchId: true },
   });
   for (const o of others) await deleteAdHocSession(o.id, o.adHocMatchId);

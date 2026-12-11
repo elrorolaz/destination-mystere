@@ -34,7 +34,7 @@ const h = vi.hoisted(() => {
     rounds: number; showDistance: boolean; seed: string; routes: unknown[];
   };
   type Session = {
-    id: string; guestKey: string; mode: string; adHocMatchId: string | null;
+    id: string; guestKey: string; matchMode: string; adHocMatchId: string | null;
     status: string; currentRouteIndex: number; startedAt: Date;
   };
   type RouteSession = {
@@ -97,7 +97,7 @@ vi.mock("../src/lib/db.ts", () => ({
     gameSession: {
       findFirst: async ({ where, include, orderBy }: { where: Record<string, unknown>; include?: { adHocMatch?: boolean }; orderBy?: unknown }) => {
         const list = h.sessions.filter(
-          (x) => x.guestKey === where.guestKey && x.mode === where.mode && x.status === where.status,
+          (x) => x.guestKey === where.guestKey && x.matchMode === where.matchMode && x.status === where.status,
         );
         const orders = Array.isArray(orderBy) ? orderBy : orderBy ? [orderBy] : [];
         for (const o of [...orders].reverse() as Array<Record<string, string>>) {
@@ -123,7 +123,7 @@ vi.mock("../src/lib/db.ts", () => ({
         h.sessions.filter(
           (x) =>
             (!where.guestKey || x.guestKey === where.guestKey) &&
-            (!where.mode || x.mode === where.mode) &&
+            (!where.matchMode || x.matchMode === where.matchMode) &&
             (!where.status || x.status === where.status) &&
             (!where.id?.not || x.id !== where.id.not),
         ),
@@ -314,7 +314,7 @@ describe("matchs à la demande — génération progressive (route 1 < 7 s)", ()
         createAdHocMatch("guest-race", cfgB, { router }),
       ]);
       const active = h.sessions.filter(
-        (s) => s.guestKey === "guest-race" && s.mode === "ON_DEMAND" && s.status === "ACTIVE",
+        (s) => s.guestKey === "guest-race" && s.matchMode === "ON_DEMAND" && s.status === "ACTIVE",
       );
       expect(active).toHaveLength(1);
       // La session active est stable d'une lecture à l'autre.

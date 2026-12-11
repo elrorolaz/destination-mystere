@@ -81,14 +81,18 @@ model User {
   stats        UserStats?
 }
 
-// GameSession = le MATCH pour un joueur : quotidien (mode DAILY, une ligne par
-// date) ou à la demande (mode ON_DEMAND, lié à un AdHocMatch, M6).
+// GameSession = le MATCH pour un joueur : quotidien (matchMode DAILY, une ligne
+// par date) ou à la demande (matchMode ON_DEMAND, lié à un AdHocMatch, M6).
 // Une manche (un itinéraire) = une RouteSession.
+// NB : le champ s'appelle « matchMode » et PAS « mode » — « mode » est le nom
+// d'un agrégat ordonné réservé de PostgreSQL (mode() → erreur 42809 « WITHIN
+// GROUP is required for ordered-set aggregate mode » dès qu'une requête
+// l'utilise non quoté).
 model GameSession {
   id            String    @id @default(cuid())
   userId        String? // M4 : compte authentifié
   guestKey      String? // M3 : invité (cookie httpOnly)
-  mode          String    @default("DAILY") // DAILY | ON_DEMAND
+  matchMode     String    @default("DAILY") // DAILY | ON_DEMAND
   challengeDate DateTime? // renseigné si DAILY (null si ON_DEMAND)
   adHocMatchId  String? // renseigné si ON_DEMAND
   status        String // ACTIVE tant qu'une manche est en cours, DONE à la fin du match
@@ -111,7 +115,7 @@ model GameSession {
   @@unique([guestKey, challengeDate])
   @@unique([guestKey, adHocMatchId])
   @@index([challengeDate, status])
-  @@index([guestKey, mode])
+  @@index([guestKey, matchMode])
 }
 
 // Match généré À LA DEMANDE (M6, §1.5) : périmètre (scope), difficulté et

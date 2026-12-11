@@ -47,7 +47,7 @@ async function main() {
     },
   });
   const session = await db.gameSession.create({
-    data: { guestKey: guest, mode: "ON_DEMAND", adHocMatchId: match.id, status: "ACTIVE" },
+    data: { guestKey: guest, matchMode: "ON_DEMAND", adHocMatchId: match.id, status: "ACTIVE" },
   });
   await db.routeSession.create({
     data: { sessionId: session.id, routeIndex: 1, status: "ACTIVE" },
